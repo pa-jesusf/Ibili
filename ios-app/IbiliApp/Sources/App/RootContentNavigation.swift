@@ -384,17 +384,20 @@ struct RootContentNavigationStack<Root: View>: View {
     @Binding private var path: [RootContentRoute]
     private let name: String
     private let onMediaRoutesChanged: () -> Void
+    private let activateForRestoration: () -> Void
     private let root: () -> Root
 
     init(
         name: String = "unknown",
         path: Binding<[RootContentRoute]>,
         onMediaRoutesChanged: @escaping () -> Void = {},
+        activateForRestoration: @escaping () -> Void = {},
         @ViewBuilder root: @escaping () -> Root
     ) {
         self.name = name
         _path = path
         self.onMediaRoutesChanged = onMediaRoutesChanged
+        self.activateForRestoration = activateForRestoration
         self.root = root
     }
 
@@ -556,6 +559,7 @@ struct RootContentNavigationStack<Root: View>: View {
             // Restoring means showing this player, not merely retaining it
             // underneath another destination in the navigation stack.
             path = Array(path.prefix(through: index))
+            activateForRestoration()
             syncMediaSessions()
             completion(true)
             return
@@ -563,6 +567,7 @@ struct RootContentNavigationStack<Root: View>: View {
 
         if let snapshot = PlayerRuntimeCoordinator.shared.pictureInPictureSnapshot(for: routeID) {
             path = snapshot.path.map(RootContentRoute.init(sessionRoute:))
+            activateForRestoration()
             syncMediaSessions()
             completion(path.contains(where: { $0.playerRoute?.id == routeID }))
             return

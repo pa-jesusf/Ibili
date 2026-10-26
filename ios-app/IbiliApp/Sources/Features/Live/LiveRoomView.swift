@@ -92,6 +92,8 @@ final class LiveRuntimeCoordinator {
 @MainActor
 final class LiveRoomViewModel: ObservableObject {
     let sessionID: PlayerSessionID
+    let pictureInPicture = PlayerPictureInPictureCoordinator()
+    var interfaceIsActive = false
 
     @Published private(set) var info: LiveRoomInfoDTO?
     @Published private(set) var player: AVPlayer?
@@ -180,6 +182,7 @@ final class LiveRoomViewModel: ObservableObject {
     }
 
     func teardown() {
+        pictureInPicture.reset()
         isClosing = true
         loadGeneration &+= 1
         dismissalFadeTask?.cancel()
@@ -198,6 +201,7 @@ final class LiveRoomViewModel: ObservableObject {
 
     func activatePlayback() {
         guard !isClosing, let player else { return }
+        PlayerPlaybackCoordinator.shared.stopForExternalPlayback()
         PlayerAudioSessionCoordinator.shared.setSessionNeeded(true, by: self)
         player.play()
     }
@@ -254,10 +258,12 @@ final class LiveRoomViewModel: ObservableObject {
         PlayerAudioSessionCoordinator.shared.setSessionNeeded(true, by: self)
         previousPlayer?.pause()
         previousPlayer?.replaceCurrentItem(with: nil)
+        PlayerPlaybackCoordinator.shared.stopForExternalPlayback()
         nextPlayer.play()
     }
 
     private func stopCurrentPlayer(releaseAudioSession: Bool) {
+        pictureInPicture.reset()
         dismissalFadeTask?.cancel()
         dismissalFadeTask = nil
         playerTimeControlObservation?.invalidate()
@@ -321,6 +327,7 @@ final class LiveRoomViewModel: ObservableObject {
 }
 
 struct LiveRoomView: View {
+    @State private var presentationOwnerID = UUID()
     let route: DeepLinkRouter.LiveRoute
     @Environment(\.scenePhase) private var scenePhase
 
@@ -395,6 +402,13 @@ struct LiveRoomView: View {
             }
         }
         .onAppear {
+            vm.interfaceIsActive = true
+            vm.pictureInPicture.inlineDidAppear(ownerID: presentationOwnerID)
+            vm.pictureInPicture.isRouteForeground = { [weak vm] in vm?.interfaceIsActive == true }
+            vm.pictureInPicture.restoreInterface = { [weak vm] completion in completion(vm?.interfaceIsActive == true) }
+            vm.pictureInPicture.onTransition = { [weak vm] transition in
+                if case .stopped(.closed) = transition { vm?.suspendPlayback() }
+            }
             if let player = vm.player {
                 danmaku.attach(player)
                 startDanmakuStreamIfNeeded()
@@ -404,6 +418,8 @@ struct LiveRoomView: View {
             }
         }
         .onDisappear {
+            vm.interfaceIsActive = false
+            vm.pictureInPicture.inlineDidDisappear(ownerID: presentationOwnerID)
             lifecycleGeneration &+= 1
         }
         .sheet(isPresented: $showDanmakuSheet) {
@@ -418,6 +434,8 @@ struct LiveRoomView: View {
             if let player = vm.player {
                 PlayerContainer(
                     player: player,
+                    pictureInPicture: vm.pictureInPicture,
+                    presentationOwnerID: presentationOwnerID,
                     sessionID: vm.sessionID,
                     title: resolvedTitle,
                     danmaku: danmaku,
@@ -676,15 +694,6 @@ struct LiveRoomView: View {
 
     private func handlePresentationEvent(_ event: PlayerPresentationEvent) {
         switch event {
-        case .pictureInPictureWillStop:
-            break
-        case .pictureInPictureRestoreRequested(_, let completion):
-            completion(false)
-        case .pictureInPictureTransition(let transition, let identity):
-            guard identity.sessionID == vm.sessionID else { return }
-            if case .stopped(.closed) = transition {
-                vm.suspendPlayback()
-            }
         case .nativeFullscreenWillBegin(let identity):
             guard identity.sessionID == vm.sessionID else { return }
             beginNativePlayerFullscreenExit()

@@ -5,6 +5,19 @@ import XCTest
 
 @MainActor
 final class PlayerLifecycleTests: XCTestCase {
+    func testOpeningUnloadedDestinationKeepsExistingPictureInPicturePlaying() {
+        let player = LifecyclePlayer()
+        let existing = PlayerViewModel(initialPlayer: player)
+        let destination = PlayerViewModel()
+        defer { destination.teardown(); existing.teardown() }
+        existing.handle(.interfaceActivated)
+        existing.handle(.interfaceDidAppear)
+        existing.handle(.pictureInPictureTransition(.started))
+        existing.handle(.interfaceDeactivated)
+        destination.handle(.interfaceActivated)
+        XCTAssertTrue(existing.isPictureInPictureActive)
+        XCTAssertGreaterThan(player.rate, 0)
+    }
     func testRetiredItemEndNotificationDoesNotCompleteReplacementItem() {
         let original = AVPlayerItem(asset: AVMutableComposition())
         let player = LifecyclePlayer(playerItem: original)
@@ -80,9 +93,10 @@ final class PlayerLifecycleTests: XCTestCase {
         viewModel.handle(.pictureInPictureWillStop)
         player.pause()
         viewModel.completeSystemTransition()
-        let reason = PlayerPictureInPictureStopReason.resolve(
-            restorationSucceeded: false, sceneReturnedFromBackground: true, inlinePlayerIsForeground: true
-        )
+        var pip = PlayerPictureInPictureState()
+        pip.begin(.automatic)
+        pip.restored(true)
+        let reason = pip.finish()
         viewModel.handle(.pictureInPictureTransition(.stopped(reason)))
         XCTAssertGreaterThan(player.rate, 0)
     }

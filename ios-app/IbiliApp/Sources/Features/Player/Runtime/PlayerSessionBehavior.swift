@@ -16,14 +16,9 @@ enum PlayerDesiredPlaybackCommand: Equatable {
 enum PlayerPictureInPictureStopReason: String, Equatable {
     case closed
     case restored
+    case replaced
     case failedToStart
 
-    static func resolve(restorationSucceeded: Bool, sceneReturnedFromBackground: Bool,
-                        inlinePlayerIsForeground: Bool) -> Self {
-        // Returning through the app icon can restore the existing inline
-        // player without requesting that its navigation stack be rebuilt.
-        restorationSucceeded || (sceneReturnedFromBackground && inlinePlayerIsForeground) ? .restored : .closed
-    }
 }
 
 enum PlayerPictureInPictureTransition: Equatable {

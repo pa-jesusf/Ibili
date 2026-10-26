@@ -321,6 +321,7 @@ struct UserSpaceView: View {
                     durationSec: 0,
                     play: archive.play,
                     danmaku: archive.comment,
+                    bvid: archive.bvid,
                     durationOverride: archive.durationLabel.isEmpty ? nil : archive.durationLabel
                 )
             }

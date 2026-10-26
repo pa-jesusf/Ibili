@@ -53,6 +53,12 @@ struct DynamicVideoTile: View {
             .coverTextShadow()
         }
         .frame(width: contentWidth, height: height)
+        .overlay(alignment: .topLeading) {
+            SponsorVideoBadge(bvid: video.bvid)
+                .fixedSize()
+                .padding(8)
+                .allowsHitTesting(false)
+        }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
     }

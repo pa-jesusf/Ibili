@@ -29,12 +29,14 @@ xcrun swiftc -swift-version 5 -enable-testing -emit-library -emit-module -module
     "$SOURCES/Features/Search/SearchCategories.swift" "$SOURCES/Features/VideoDetail/VideoInteractionService.swift" \
     "$SOURCES/Features/Player/Proxy/HLSProxyListener.swift" tools/performance-host/AppLog.swift \
     "$SOURCES/Features/Player/Runtime/PlayerSessionBehavior.swift" \
+    "$SOURCES/Features/Player/Runtime/PlayerPictureInPictureState.swift" \
     "$SOURCES/Features/Player/Runtime/PlayerTimeControlObservation.swift" \
     "$SOURCES/Features/Player/Runtime/PlayerItemReadiness.swift" \
     "$SOURCES/Features/Player/Runtime/PlayerNowPlayingCoordinator.swift" \
     "$SOURCES/Features/Player/DanmakuBulletLayer.swift" \
     "$SOURCES/App/AppVersion.swift" \
     "$SOURCES/Features/Player/SponsorBlockTypes.swift" \
+    "$SOURCES/Features/Player/SponsorVideoLabels.swift" \
     "$SOURCES/Features/Player/SponsorBlockRepository.swift" \
     "$SOURCES/Features/Player/SponsorBlockPlaybackCoordinator.swift" \
     "$SOURCES/Features/Player/InteractiveExpression.swift" \
@@ -55,6 +57,8 @@ xcrun swiftc -swift-version 5 -emit-library -module-name PerformanceTests -I "$O
     ios-app/IbiliApp/Tests/Runtime/PlayerTimeControlObservationTests.swift \
     ios-app/IbiliApp/Tests/DanmakuBulletLayerTests.swift \
     ios-app/IbiliApp/Tests/SponsorBlockTests.swift \
+    ios-app/IbiliApp/Tests/PlayerPictureInPictureTests.swift \
+    ios-app/IbiliApp/Tests/SponsorVideoLabelTests.swift \
     ios-app/IbiliApp/Tests/SponsorBlockPlaybackTests.swift \
     ios-app/IbiliApp/Tests/InteractiveVideoTests.swift \
     ios-app/IbiliApp/Tests/PlayerNowPlayingTests.swift \

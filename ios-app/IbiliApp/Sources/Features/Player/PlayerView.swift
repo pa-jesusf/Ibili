@@ -58,6 +58,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     let pageCache = PlayerPageSessionCache()
     lazy var sponsorBlock = SponsorBlockPlaybackCoordinator(sessionID: sessionID)
     let interactiveVideo = InteractiveVideoCoordinator()
+    let pictureInPicture = PlayerPictureInPictureCoordinator()
     private var activeInteractiveInfo: InteractiveVideoInfoDTO?
     private var sponsorAvailabilitySubscription: AnyCancellable?
     private var sponsorBindingTask: Task<Void, Never>?
@@ -84,6 +85,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     /// `reload()` to recover after the local proxy has been killed by
     /// iOS in the background.
     private var lastLoadedItem: FeedItemDTO?
+    var presentationMediaLoadKey: String?
     private var lastPreferredQn: Int64 = 0
     private var lastPreferredAudioQn: Int64 = 0
     private var cdnSelection: String = MediaCDNService.auto.rawValue
@@ -1061,6 +1063,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     func teardown() {
+        pictureInPicture.reset()
         isClosing = true
         interactiveVideo.reset()
         sponsorBindingTask?.cancel()
@@ -1126,7 +1129,9 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     func prepareForStackBackground() {
-        guard !isClosing, !behaviorState.pictureInPictureIsActive else { return }
+        guard !isClosing else { return }
+        pictureInPicture.inlineDidDisappear()
+        if behaviorState.pictureInPictureIsActive && !behaviorState.interfaceIsActive { return }
         let status = player?.timeControlStatus
         let playerNeedsPause = (player?.rate ?? 0) > 0 || (status != nil && status != .paused)
         guard behaviorState.interfaceIsActive || playerNeedsPause || isTemporarySpeedBoostActive else { return }
@@ -1161,6 +1166,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     private func setPlayer(_ newPlayer: AVPlayer?) {
+        if newPlayer == nil { pictureInPicture.reset() }
         sponsorBindingTask?.cancel()
         sponsorBlock.detach()
         audioVolumeRampTask?.cancel()
@@ -1180,6 +1186,10 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         player = newPlayer
         updatePausedForDetailCollapse(from: newPlayer)
         if let newPlayer {
+            if behaviorState.interfaceIsActive,
+               PlayerRuntimeCoordinator.shared.isForeground(routeID: sessionID) {
+                PlayerPlaybackCoordinator.shared.activate(self)
+            }
             newPlayer.volume = audioVolumeLinear
             observePlayerTimeControl(newPlayer)
             observePlaybackCompletion(for: newPlayer)
@@ -2466,6 +2476,7 @@ struct PlayerView: View {
     @State private var loadedMediaKey: String?
     /// Weak handle to the AVPlayerViewController for PiP and background audio handling.
     @State private var playerVCRef = PlayerVCBox()
+    @State private var presentationOwnerID = UUID()
     /// Long-press on the danmaku toggle opens this sheet for sending.
     @State private var activeSheet: PlayerSheet?
     @State private var subtitleEnabled = false
@@ -2533,34 +2544,25 @@ struct PlayerView: View {
         "\(item.isPGC ? "pgc" : "ugc"):\(item.aid):\(item.bvid):\(item.cid):\(item.epID):\(item.linkSelection?.page ?? 0):\(item.linkSelection?.cid ?? 0):\(item.resumePositionMs ?? -1)"
     }
 
+    private func configurePictureInPicture() {
+        let transition = onPictureInPictureTransition
+        let restore = onPictureInPictureRestore
+        let routeID = vm.currentSessionID
+        vm.pictureInPicture.isRouteForeground = {
+            PlayerRuntimeCoordinator.shared.isForeground(routeID: routeID)
+        }
+        vm.pictureInPicture.onWillStop = { [weak vm] in vm?.handle(.pictureInPictureWillStop) }
+        vm.pictureInPicture.onTransition = { [weak vm] value in
+            if let transition { transition(value) }
+            else { vm?.handle(.pictureInPictureTransition(value)) }
+        }
+        vm.pictureInPicture.restoreInterface = { completion in
+            restore?(completion) ?? completion(false)
+        }
+    }
+
     private func handlePresentationEvent(_ event: PlayerPresentationEvent) {
         switch event {
-        case .pictureInPictureWillStop(let identity):
-            guard presentationIdentityMatchesCurrentRoute(identity) else { return }
-            vm.handle(.pictureInPictureWillStop)
-        case .pictureInPictureTransition(let transition, let identity):
-            guard presentationIdentityMatchesCurrentRoute(identity) else {
-                AppLog.debug("player", "忽略旧播放器 PiP 回调", metadata: [
-                    "eventSessionID": identity.sessionID.uuidString,
-                    "currentSessionID": vm.currentSessionID.uuidString,
-                ])
-                return
-            }
-            if let onPictureInPictureTransition {
-                onPictureInPictureTransition(transition)
-            } else {
-                vm.handle(.pictureInPictureTransition(transition))
-            }
-        case .pictureInPictureRestoreRequested(let identity, let completion):
-            guard presentationIdentityMatchesCurrentRoute(identity) else {
-                AppLog.debug("player", "拒绝旧播放器 PiP 恢复请求", metadata: [
-                    "eventSessionID": identity.sessionID.uuidString,
-                    "currentSessionID": vm.currentSessionID.uuidString,
-                ])
-                completion(false)
-                return
-            }
-            onPictureInPictureRestore?(completion) ?? completion(false)
         case .nativeFullscreenWillBegin(let identity):
             guard presentationIdentityMatchesCurrentRoute(identity) else { return }
             beginNativePlayerFullscreenExit()
@@ -2926,6 +2928,8 @@ struct PlayerView: View {
                                 if let p = vm.player {
                                     PlayerContainer(
                                         player: p,
+                                        pictureInPicture: vm.pictureInPicture,
+                                        presentationOwnerID: presentationOwnerID,
                                         sessionID: vm.currentSessionID,
                                         title: item.title,
                                         danmaku: danmaku,
@@ -2944,7 +2948,6 @@ struct PlayerView: View {
                                         beginTemporarySpeedBoost: { vm.beginTemporarySpeedBoost() },
                                         endTemporarySpeedBoost: { vm.endTemporarySpeedBoost() },
                                         shouldResumePlaybackAfterNativeFullscreenExit: { vm.shouldResumePlaybackAfterNativeFullscreenExit },
-                                        isPlayerRouteForeground: { PlayerRuntimeCoordinator.shared.isForeground(routeID: vm.currentSessionID) },
                                         onCreated: { vc in playerVCRef.vc = vc },
                                         onPresentationEvent: handlePresentationEvent,
                                         onSeekToTime: { seekTo(seconds: $0) },
@@ -3073,6 +3076,12 @@ struct PlayerView: View {
             vm.configureSponsorBlock()
         }
         .task(id: mediaLoadKey) {
+            configurePictureInPicture()
+            // A PiP restoration can rebuild this view while its retained VM
+            // is already playing another interactive node. The route's seed
+            // item must not reload that session back to its original CID.
+            let restoringRetainedSession = loadedMediaKey == nil && vm.player != nil
+                && vm.presentationMediaLoadKey == mediaLoadKey
             vm.setAudioConfiguration(
                 baseGainDb: settings.resolvedAudioGainDb(),
                 normalizationEnabled: settings.loudnessNormalizationEnabled,
@@ -3111,12 +3120,23 @@ struct PlayerView: View {
             resetDanmakuSegmentLoading()
             clearDanmakuTimeObserver()
             danmaku.clear()
-            await vm.load(item: item,
+            if restoringRetainedSession, let player = vm.player {
+                danmaku.attach(player)
+                subtitle.attach(player)
+                configureDanmakuSegmentObserver(for: player)
+                configureDetailTimelineObserver(for: player)
+                if vm.isVideoReady { loadPendingDanmakuIfNeeded() }
+            } else {
+                await vm.load(item: item,
                           preferredQn: Int64(settings.resolvedPreferredVideoQn()),
                           preferredAudioQn: Int64(settings.resolvedPreferredAudioQn()),
                           cdnSelection: settings.cdnService.rawValue,
                           cacheVariant: settings.playbackCacheVariantKey(),
                           offlineOnly: offlineOnly)
+                if !Task.isCancelled, vm.errorText == nil, vm.player != nil {
+                    vm.presentationMediaLoadKey = mediaLoadKey
+                }
+            }
             vm.activateInterfaceIfForeground()
         }
         .onChange(of: vm.isVideoReady) { ready in
@@ -3205,10 +3225,12 @@ struct PlayerView: View {
         .background {
             PlayerPageAppearanceObserver {
                 vm.handle(.interfaceDidAppear)
+                vm.pictureInPicture.inlineDidAppear(ownerID: presentationOwnerID)
             }
             .allowsHitTesting(false)
         }
         .onAppear {
+            configurePictureInPicture()
             AppLog.debug("player", "播放器页面 onAppear", metadata: [
                 "aid": String(vm.currentAid),
                 "cid": String(vm.currentCid),
@@ -3222,6 +3244,7 @@ struct PlayerView: View {
             )
         }
         .onDisappear {
+            vm.pictureInPicture.inlineDidDisappear(ownerID: presentationOwnerID)
             AppLog.debug("player", "播放器页面 onDisappear", metadata: [
                 "aid": String(vm.currentAid),
                 "cid": String(vm.currentCid),
@@ -3311,6 +3334,9 @@ struct PlayerView: View {
 
     @ToolbarContentBuilder
     private var playerToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            PlayerToolbarPictureInPicture(coordinator: vm.pictureInPicture)
+        }
         ToolbarItem(placement: .topBarTrailing) {
             PlayerToolbarDanmaku(
                 danmakuEnabled: $settings.danmakuEnabled,

@@ -42,12 +42,13 @@ struct CompactVideoRow: View {
         durationSec: Int64,
         play: Int64,
         danmaku: Int64,
+        bvid: String = "",
         progress: Double = 0,
         durationOverride: String? = nil
     ) {
         self.init(
             model: MediaCardRenderModel(
-                identity: FeedStableIdentity(aid: title.hashStableInt64, bvid: cover),
+                identity: FeedStableIdentity(aid: title.hashStableInt64, bvid: bvid),
                 title: title,
                 cover: cover,
                 author: author,

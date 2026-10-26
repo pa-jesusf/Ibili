@@ -11,6 +11,7 @@ final class MediaCardContentView: UIView {
     private let publicationMetaLabel = UILabel()
     private let menuButton = UIButton(type: .system)
     private let liveBadge = UILabel()
+    private let sponsorBadge = SponsorVideoBadgeView()
     private let summaryLabel = UILabel()
     private let secondaryMetaLabel = UILabel()
     private var imageTask: Task<Void, Never>?
@@ -79,6 +80,7 @@ final class MediaCardContentView: UIView {
             addSubview($0)
         }
         updateSurfaceAppearance()
+        addSubview(sponsorBadge)
     }
 
     required init?(coder: NSCoder) {
@@ -88,6 +90,7 @@ final class MediaCardContentView: UIView {
     deinit { imageTask?.cancel() }
 
     func reset() {
+        sponsorBadge.configure(bvid: "")
         imageTask?.cancel()
         imageTask = nil
         representedRequest = nil
@@ -107,6 +110,7 @@ final class MediaCardContentView: UIView {
         layer.cornerRadius = layout.cornerRadius
         coverImageView.frame = layout.coverFrame
         liveBadge.frame = CGRect(x: 8, y: 8, width: 40, height: 20)
+        sponsorBadge.frame = CGRect(x: 8, y: 8, width: 66, height: 22)
         backdropImageView.frame = layout.extendedBackdropFrame
 
         durationBadge.sizeToFit()
@@ -159,6 +163,7 @@ final class MediaCardContentView: UIView {
         isUserInteractionEnabled = menu != nil
         guard self.model != model || configuredWidth != targetWidth else { return }
         self.model = model
+        sponsorBadge.configure(bvid: model.identity.bvid)
         configuredWidth = targetWidth
         titleLabel.text = model.title
         authorLabel.text = model.author

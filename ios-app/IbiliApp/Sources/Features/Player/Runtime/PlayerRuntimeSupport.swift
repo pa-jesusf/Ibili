@@ -13,9 +13,16 @@ final class PlayerPlaybackCoordinator {
 
     func activate(_ viewModel: PlayerViewModel) {
         if active !== viewModel {
+            // Opening a destination is not yet new playback. Keep the old
+            // PiP alive if the new page is still resolving or fails to load.
+            if active?.isPictureInPictureActive == true, viewModel.player == nil { return }
             let priorActive = active
             if priorActive != nil {
                 PlayerAudioSessionCoordinator.shared.beginPlayerHandoff()
+            }
+            if priorActive?.isPictureInPictureActive == true {
+                priorActive?.handle(.playbackIntentChanged(.pause))
+                priorActive?.pictureInPicture.stopForReplacement()
             }
             priorActive?.handle(.interfaceDeactivated)
             active = viewModel
@@ -31,6 +38,16 @@ final class PlayerPlaybackCoordinator {
         if active === viewModel {
             active = nil
         }
+    }
+
+    func stopForExternalPlayback() {
+        guard let active else { return }
+        if active.isPictureInPictureActive {
+            active.handle(.playbackIntentChanged(.pause))
+            active.pictureInPicture.stopForReplacement()
+        }
+        active.handle(.interfaceDeactivated)
+        self.active = nil
     }
 }
 

@@ -46,6 +46,84 @@ pub struct SegmentRequest {
     pub version: String,
 }
 
+#[derive(Deserialize)]
+pub struct LabelRequest {
+    pub prefix: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub struct VideoLabel {
+    pub bvid: String,
+    pub category: String,
+}
+
+/// The extension's full-video labels API uses the first four SHA-256 hex
+/// characters of the BVID. These are community classifications, not an
+/// inference made from the presence of a short sponsor segment.
+pub fn query_labels(request: LabelRequest) -> CoreResult<Vec<VideoLabel>> {
+    if request.prefix.len() != 4 || !request.prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(CoreError::InvalidArgument(
+            "Invalid video label prefix".into(),
+        ));
+    }
+    let client = CLIENT
+        .as_ref()
+        .map_err(|e| CoreError::Network(e.to_string()))?;
+    let mut last_error = CoreError::Network("SponsorBlock unavailable".into());
+    for server in SERVERS {
+        match client
+            .get(format!("{server}/api/videoLabels/{}", request.prefix))
+            .send()
+        {
+            Ok(response) if response.status().as_u16() == 404 => return Ok(vec![]),
+            Ok(response) if response.status().is_success() => {
+                let mut bytes = Vec::new();
+                response
+                    .take(2_000_001)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| CoreError::Network(e.to_string()))?;
+                if bytes.len() > 2_000_000 {
+                    return Err(CoreError::Decode("SponsorBlock response too large".into()));
+                }
+                match parse_labels(&bytes, &request.prefix) {
+                    Ok(labels) => return Ok(labels),
+                    Err(error) => last_error = error,
+                }
+            }
+            Ok(response) => {
+                last_error = CoreError::Network(format!("SponsorBlock HTTP {}", response.status()))
+            }
+            Err(error) => last_error = CoreError::Network(error.to_string()),
+        }
+    }
+    Err(last_error)
+}
+
+fn parse_labels(bytes: &[u8], prefix: &str) -> CoreResult<Vec<VideoLabel>> {
+    use sha2::{Digest, Sha256};
+    let rows: Vec<Value> = serde_json::from_slice(bytes)?;
+    let mut labels = Vec::new();
+    for row in rows {
+        let bvid = row["videoID"].as_str().unwrap_or("");
+        if bvid.len() != 12
+            || !bvid.starts_with("BV")
+            || !bvid.bytes().all(|b| b.is_ascii_alphanumeric())
+            || !hex::encode(Sha256::digest(bvid.as_bytes())).starts_with(prefix)
+        {
+            continue;
+        }
+        // Match the official extension: the first segment is the winning label.
+        let category = row["segments"][0]["category"].as_str().unwrap_or("");
+        if matches!(category, "sponsor" | "selfpromo") {
+            labels.push(VideoLabel {
+                bvid: bvid.into(),
+                category: category.into(),
+            });
+        }
+    }
+    Ok(labels)
+}
+
 pub fn query(request: SegmentRequest) -> CoreResult<Vec<SponsorSegment>> {
     if request.bvid.len() != 12
         || !request.bvid.starts_with("BV")
@@ -158,6 +236,30 @@ fn parse(bytes: &[u8], cid: i64) -> CoreResult<Vec<SponsorSegment>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_video_labels_are_distinct_from_skip_segments() {
+        use sha2::{Digest, Sha256};
+        let bvid = "BV1fk4y1E7r3";
+        let hash = hex::encode(Sha256::digest(bvid.as_bytes()));
+        let bytes = br#"[{"videoID":"BV1fk4y1E7r3","segments":[{"category":"sponsor"}]},
+            {"videoID":"BV1fk4y1E7r3","segments":[{"category":"intro"}]},
+            {"videoID":"invalid","segments":[{"category":"selfpromo"}]}]"#;
+        assert_eq!(
+            parse_labels(bytes, &hash[..4]).unwrap(),
+            vec![VideoLabel {
+                bvid: bvid.into(),
+                category: "sponsor".into()
+            }]
+        );
+        assert!(parse_labels(bytes, "ffff").unwrap().is_empty());
+        assert!(parse_labels(br#"{}"#, &hash[..4]).is_err());
+        let selfpromo = br#"[{"videoID":"BV1fk4y1E7r3","segments":[{"category":"selfpromo"}]}]"#;
+        assert_eq!(
+            parse_labels(selfpromo, &hash[..4]).unwrap()[0].category,
+            "selfpromo"
+        );
+    }
     #[test]
     fn preserves_fractional_times_and_filters_other_parts_and_actions() {
         let data = br#"[

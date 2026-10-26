@@ -129,6 +129,12 @@ struct MediaRowView: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(alignment: .topLeading) {
+                SponsorVideoBadge(bvid: model.identity.bvid)
+                    .fixedSize()
+                    .padding(5)
+                    .allowsHitTesting(false)
+            }
 
             if let label = durationOverride ?? formattedDuration {
                 Text(label)

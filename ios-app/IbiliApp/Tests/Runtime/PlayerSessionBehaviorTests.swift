@@ -244,11 +244,10 @@ final class PlayerSessionBehaviorTests: XCTestCase {
                 state.apply(.pictureInPictureWillStop)
                 state.apply(.systemTransitionChanged(false))
                 XCTAssertFalse(state.apply(.observedTimeControlStatus(.paused)))
-                let reason = PlayerPictureInPictureStopReason.resolve(
-                    restorationSucceeded: usesRestoreButton,
-                    sceneReturnedFromBackground: true,
-                    inlinePlayerIsForeground: !usesRestoreButton
-                )
+                var pip = PlayerPictureInPictureState()
+                pip.begin(usesRestoreButton ? .manual : .automatic)
+                pip.restored(true)
+                let reason = pip.finish()
                 XCTAssertEqual(reason, .restored)
                 state.apply(.pictureInPictureTransition(.stopped(reason)))
                 XCTAssertEqual(state.intent, intent)
@@ -262,9 +261,10 @@ final class PlayerSessionBehaviorTests: XCTestCase {
         var state = PlayerSessionBehaviorState()
         state.apply(.pictureInPictureTransition(.started))
         state.apply(.pictureInPictureWillStop)
-        let reason = PlayerPictureInPictureStopReason.resolve(
-            restorationSucceeded: false, sceneReturnedFromBackground: true, inlinePlayerIsForeground: false
-        )
+        var pip = PlayerPictureInPictureState()
+        pip.begin(.automatic)
+        pip.restored(false)
+        let reason = pip.finish()
         XCTAssertEqual(reason, .closed)
         state.apply(.pictureInPictureTransition(.stopped(reason)))
         state.apply(.interfaceActivated)
@@ -278,9 +278,9 @@ final class PlayerSessionBehaviorTests: XCTestCase {
         state.apply(.interfaceDidAppear)
         state.apply(.pictureInPictureTransition(.started))
         state.apply(.pictureInPictureWillStop)
-        let reason = PlayerPictureInPictureStopReason.resolve(
-            restorationSucceeded: false, sceneReturnedFromBackground: false, inlinePlayerIsForeground: true
-        )
+        var pip = PlayerPictureInPictureState()
+        pip.begin(.manual)
+        let reason = pip.finish()
         XCTAssertEqual(reason, .closed)
         state.apply(.pictureInPictureTransition(.stopped(reason)))
         XCTAssertEqual(state.desiredPlaybackCommand(rate: 1), .pause)

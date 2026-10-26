@@ -93,7 +93,7 @@ final class PlayerRuntimeCoordinator {
                 // navigation model has already changed. Reclaim focus here
                 // so the session resumes its preserved play/pause intent.
                 viewModel.activateInterfaceIfForeground()
-            } else if routeID != pictureInPictureRouteID {
+            } else {
                 viewModel.prepareForStackBackground()
             }
         }

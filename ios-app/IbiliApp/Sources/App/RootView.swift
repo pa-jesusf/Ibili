@@ -1592,22 +1592,22 @@ private struct MainTabView: View {
         if #available(iOS 18.0, *) {
             TabView(selection: $selectedTab) {
                 Tab("首页", systemImage: "house.fill", value: MainTab.home) {
-                    rootContentStack(name: "root-home", path: $homeRootContentPath) {
+                    rootContentStack(name: "root-home", tab: .home, path: $homeRootContentPath) {
                         HomeView(section: $homeSection)
                     }
                 }
                 Tab("动态", systemImage: "sparkles", value: MainTab.dynamic) {
-                    rootContentStack(name: "root-dynamic", path: $dynamicRootContentPath) {
+                    rootContentStack(name: "root-dynamic", tab: .dynamic, path: $dynamicRootContentPath) {
                         DynamicFeedView(scope: $dynamicScope)
                     }
                 }
                 Tab("我的", systemImage: "person.crop.circle", value: MainTab.profile) {
-                    rootContentStack(name: "root-profile", path: $profileRootContentPath) {
+                    rootContentStack(name: "root-profile", tab: .profile, path: $profileRootContentPath) {
                         ProfileView()
                     }
                 }
                 Tab(value: MainTab.search, role: .search) {
-                    rootContentStack(name: "root-search", path: $searchRootContentPath) {
+                    rootContentStack(name: "root-search", tab: .search, path: $searchRootContentPath) {
                         searchTabView
                     }
                     .searchable(
@@ -1632,19 +1632,19 @@ private struct MainTabView: View {
             .environmentObject(tabReselect)
         } else {
             TabView(selection: $selectedTab) {
-                rootContentStack(name: "root-home", path: $homeRootContentPath) {
+                rootContentStack(name: "root-home", tab: .home, path: $homeRootContentPath) {
                     HomeView(section: $homeSection)
                 }
                     .tabItem { Label("首页", systemImage: "house.fill") }
                     .tag(MainTab.home)
 
-                rootContentStack(name: "root-dynamic", path: $dynamicRootContentPath) {
+                rootContentStack(name: "root-dynamic", tab: .dynamic, path: $dynamicRootContentPath) {
                     DynamicFeedView(scope: $dynamicScope)
                 }
                     .tabItem { Label("动态", systemImage: "sparkles") }
                     .tag(MainTab.dynamic)
 
-                rootContentStack(name: "root-search", path: $searchRootContentPath) {
+                rootContentStack(name: "root-search", tab: .search, path: $searchRootContentPath) {
                     SearchView(
                         vm: searchViewModel,
                         history: searchHistory,
@@ -1654,7 +1654,7 @@ private struct MainTabView: View {
                     .tabItem { Label("搜索", systemImage: "magnifyingglass") }
                     .tag(MainTab.search)
 
-                rootContentStack(name: "root-profile", path: $profileRootContentPath) {
+                rootContentStack(name: "root-profile", tab: .profile, path: $profileRootContentPath) {
                     ProfileView()
                 }
                     .tabItem { Label("我的", systemImage: "person.crop.circle") }
@@ -1669,13 +1669,15 @@ private struct MainTabView: View {
 
     private func rootContentStack<Content: View>(
         name: String,
+        tab: MainTab,
         path: Binding<[RootContentRoute]>,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         RootContentNavigationStack(
             name: name,
             path: path,
-            onMediaRoutesChanged: onMediaRoutesChanged
+            onMediaRoutesChanged: onMediaRoutesChanged,
+            activateForRestoration: { selectedTab = tab }
         ) {
             content()
         }

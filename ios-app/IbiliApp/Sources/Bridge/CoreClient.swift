@@ -80,8 +80,15 @@ public final class CoreClient: @unchecked Sendable {
 
     // MARK: - Dispatch
 
+    func fetchSponsorLabels(prefix: String) async throws -> [SponsorVideoLabel] {
+        struct Args: Encodable { let prefix: String }
+        return try await BlockingWorkQueue.community.run(priority: .utility) {
+            try self.call("sponsor_block.labels", args: Args(prefix: prefix))
+        }
+    }
+
     func fetchSponsorSegments(bvid: String, cid: Int64, forceRefresh: Bool, version: String) async throws -> [SponsorSegment] {
-        try await BlockingWorkQueue.community.run(priority: .utility) {
+        try await BlockingWorkQueue.community.run(priority: .userInitiated) {
             try self.sponsorSegments(bvid: bvid, cid: cid, forceRefresh: forceRefresh, version: version)
         }
     }
@@ -190,7 +197,7 @@ public final class CoreClient: @unchecked Sendable {
         let localSnapshot = method == "session.snapshot"
         // Optional third-party annotations must not occupy Bilibili request
         // slots or block login/mutation ordering while their service is slow.
-        let communityQuery = method == "sponsor_block.segments"
+        let communityQuery = method.hasPrefix("sponsor_block.")
         let serialized = !localSnapshot && !Self.concurrentSafeMethods.contains(method)
         let mutationLock = (owner ?? self).mutationLock
         if serialized { mutationLock.lock() }
@@ -226,6 +233,7 @@ public final class CoreClient: @unchecked Sendable {
     // HttpClient/Jar and the internal session are thread-safe; auth's anonymous
     // cookie sequence and remote mutations retain their own serial boundary.
     private static let concurrentSafeMethods: Set<String> = [
+        "sponsor_block.labels",
         "sponsor_block.segments",
         "session.check", "feed.home", "feed.popular", "live.feed", "live.room_info",
         "live.playurl", "live.danmaku_info", "live.danmaku_history", "video.playurl",
