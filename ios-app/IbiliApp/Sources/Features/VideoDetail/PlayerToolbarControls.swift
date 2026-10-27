@@ -1,14 +1,25 @@
 import SwiftUI
 import UIKit
 
-/// Individual nav-bar trailing controls for the player. Split into
-/// sibling `ToolbarItem`s so SwiftUI renders them as discrete
-/// circular system buttons (matching the leading back chevron) rather
-/// than a single fused capsule.
-///
-/// Quality glyph is picked per-qn so the user can tell 1080P/4K/8K
-/// apart without expanding the menu, while keeping a fixed-width icon
-/// (no text inflating the toolbar item).
+/// SwiftUI actions and UIKit menus share the same content footprint. The
+/// navigation bar owns their spacing, hit targets, and glass background.
+private enum PlayerToolbarMetrics {
+    static let symbolPointSize: CGFloat = 18
+    static let contentSize = CGSize(width: 30, height: 24)
+}
+
+struct PlayerToolbarIcon: View {
+    let systemName: String
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: PlayerToolbarMetrics.symbolPointSize, weight: .semibold))
+            .imageScale(.medium)
+            .symbolRenderingMode(.monochrome)
+            .frame(width: PlayerToolbarMetrics.contentSize.width,
+                   height: PlayerToolbarMetrics.contentSize.height)
+    }
+}
 
 private struct NativeToolbarMenuItem: Identifiable {
     let id: String
@@ -90,7 +101,7 @@ private struct NativeToolbarMenuButton: UIViewRepresentable {
 
         switch label {
         case let .systemImage(name, tint):
-            let config = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+            let config = UIImage.SymbolConfiguration(pointSize: PlayerToolbarMetrics.symbolPointSize, weight: .semibold)
             button.tintColor = tint
             button.setImage(UIImage(systemName: name, withConfiguration: config), for: .normal)
         case let .badge(text, tint, isActive):
@@ -100,8 +111,7 @@ private struct NativeToolbarMenuButton: UIViewRepresentable {
     }
 
     private func badgeImage(text: String, tint: UIColor, isActive: Bool) -> UIImage {
-        let width = max(CGFloat(25), CGFloat(text.count * 8 + 8))
-        let size = CGSize(width: width, height: 18)
+        let size = CGSize(width: PlayerToolbarMetrics.contentSize.width, height: 18)
         let format = UIGraphicsImageRendererFormat()
         format.scale = UIScreen.main.scale
         format.opaque = false
@@ -175,7 +185,7 @@ private struct NativeToolbarMenuButton: UIViewRepresentable {
 
 private final class NativeToolbarMenuUIButton: UIButton {
     override var intrinsicContentSize: CGSize {
-        CGSize(width: 30, height: 24)
+        PlayerToolbarMetrics.contentSize
     }
 }
 
@@ -207,7 +217,7 @@ struct PlayerToolbarDanmaku: View {
             }
             danmakuEnabled.toggle()
         } label: {
-            Image(systemName: danmakuEnabled ? "text.bubble.fill" : "text.bubble")
+            PlayerToolbarIcon(systemName: danmakuEnabled ? "text.bubble.fill" : "text.bubble")
                 .foregroundStyle(danmakuEnabled ? IbiliTheme.accent : .white)
         }
         .disabled(!isEnabled)
@@ -384,7 +394,7 @@ struct PlayerToolbarOverflowMenu: View {
 
     var body: some View {
         NativeToolbarMenuButton(
-            label: .systemImage("ellipsis.circle", tint: .white),
+            label: .systemImage("ellipsis.circle", tint: UIColor(IbiliTheme.accent)),
             sections: overflowSections,
             isEnabled: isEnabled,
             accessibilityLabel: "更多",

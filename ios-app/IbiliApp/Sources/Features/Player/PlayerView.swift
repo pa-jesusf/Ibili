@@ -3334,18 +3334,14 @@ struct PlayerView: View {
 
     @ToolbarContentBuilder
     private var playerToolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItemGroup(placement: .topBarTrailing) {
             PlayerToolbarPictureInPicture(coordinator: vm.pictureInPicture)
-        }
-        ToolbarItem(placement: .topBarTrailing) {
             PlayerToolbarDanmaku(
                 danmakuEnabled: $settings.danmakuEnabled,
                 isEnabled: vm.player != nil,
                 onLongPress: { activeSheet = .danmakuSend }
             )
-        }
-        if !vm.availableSubtitles.isEmpty {
-            ToolbarItem(placement: .topBarTrailing) {
+            if !vm.availableSubtitles.isEmpty {
                 PlayerToolbarSubtitle(
                     subtitles: vm.availableSubtitles,
                     selectedID: selectedSubtitleID,
@@ -3369,8 +3365,6 @@ struct PlayerView: View {
                     }
                 )
             }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
             PlayerToolbarVideoQuality(
                 qualities: vm.availableQualities,
                 currentQn: vm.currentQn,
@@ -3386,20 +3380,16 @@ struct PlayerView: View {
                     ])
                 }
             )
-        }
-        if vm.hasSponsorSegments {
-            ToolbarItem(placement: .topBarTrailing) {
+            if vm.hasSponsorSegments {
                 Button {
                     presentPlayerSheet(.sponsorBlock, logMessage: "打开空降助手")
                 } label: {
-                    Image(systemName: "forward.end")
+                    PlayerToolbarIcon(systemName: "forward.end")
                         .foregroundStyle(IbiliTheme.accent)
                 }
                 .tint(IbiliTheme.accent)
                 .accessibilityLabel("空降助手")
             }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
             PlayerToolbarOverflowMenu(
                 audioQualities: vm.availableAudioQualities,
                 currentAudioQn: vm.currentAudioQn,

@@ -261,8 +261,10 @@ struct PlayerToolbarPictureInPicture: View {
     @ObservedObject var coordinator: PlayerPictureInPictureCoordinator
     var body: some View {
         Button { coordinator.toggle() } label: {
-            Image(systemName: coordinator.isActive ? "pip.exit" : "pip.enter")
+            PlayerToolbarIcon(systemName: coordinator.isActive ? "pip.exit" : "pip.enter")
+                .foregroundStyle(IbiliTheme.accent)
         }
+        .tint(IbiliTheme.accent)
         .disabled(!coordinator.isPossible && !coordinator.isActive)
         .accessibilityLabel(coordinator.isActive ? "返回视频播放" : "开启小窗播放")
     }
