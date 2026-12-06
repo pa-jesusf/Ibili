@@ -486,6 +486,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
                     revision: transitionRevision,
                     cancelled: context.isCancelled
                 ) else { return }
+                self.danmakuOverlay?.setNeedsLayout()
                 guard !context.isCancelled else {
                     self.releaseFullscreenOrientationLease()
                     self.entryInterfaceOrientation = nil
@@ -540,6 +541,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
                     revision: transitionRevision,
                     cancelled: context.isCancelled
                 ) else { return }
+                self.danmakuOverlay?.setNeedsLayout()
                 if context.isCancelled {
                     if let owner = self.fullscreenOrientationOwner {
                         PlayerFullscreenOrientationPolicy.shared.resumeInteractiveRotation(owner: owner)

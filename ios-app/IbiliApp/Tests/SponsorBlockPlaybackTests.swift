@@ -14,7 +14,7 @@ final class SponsorBlockPlaybackTests: XCTestCase {
     private func fixture(_ segments: [SponsorSegment], position: Double,
                          playing: Bool = true, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) async -> (SponsorBlockPlaybackCoordinator, ControlledSponsorPlayer, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let repository = SponsorBlockRepository(directory: directory) { _, _ in segments }
+        let repository = SponsorBlockRepository(directory: directory) { _, _ in SponsorAnnotations(segments: segments) }
         let item = ControlledSponsorItem(asset: AVMutableComposition())
         let player = ControlledSponsorPlayer(playerItem: item)
         player.position = position
@@ -58,7 +58,7 @@ final class SponsorBlockPlaybackTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let repository = SponsorBlockRepository(directory: directory) { _, _ in
             XCTFail("Per-video disable must not fetch community data")
-            return []
+            return SponsorAnnotations(segments: [])
         }
         let item = ControlledSponsorItem(asset: AVMutableComposition())
         let player = ControlledSponsorPlayer(playerItem: item)

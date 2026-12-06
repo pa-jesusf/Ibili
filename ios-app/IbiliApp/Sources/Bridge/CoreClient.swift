@@ -80,27 +80,10 @@ public final class CoreClient: @unchecked Sendable {
 
     // MARK: - Dispatch
 
-    func fetchSponsorLabels(prefix: String) async throws -> [SponsorVideoLabel] {
-        struct Args: Encodable { let prefix: String }
-        return try await BlockingWorkQueue.community.run(priority: .utility) {
-            try self.call("sponsor_block.labels", args: Args(prefix: prefix))
+    func fetchSponsorAnnotations(_ key: SponsorVideoKey, priority: TaskPriority) async throws -> SponsorAnnotations {
+        try await BlockingWorkQueue.community.run(priority: priority) {
+            try self.call("sponsor_block.annotations", args: key)
         }
-    }
-
-    func fetchSponsorSegments(bvid: String, cid: Int64, forceRefresh: Bool, version: String) async throws -> [SponsorSegment] {
-        try await BlockingWorkQueue.community.run(priority: .userInitiated) {
-            try self.sponsorSegments(bvid: bvid, cid: cid, forceRefresh: forceRefresh, version: version)
-        }
-    }
-
-    func sponsorSegments(bvid: String, cid: Int64, forceRefresh: Bool, version: String) throws -> [SponsorSegment] {
-        struct Args: Encodable {
-            let bvid: String
-            let cid: Int64
-            let force_refresh: Bool
-            let version: String
-        }
-        return try call("sponsor_block.segments", args: Args(bvid: bvid, cid: cid, force_refresh: forceRefresh, version: version))
     }
 
     private func call<T: Decodable>(_ method: String, args: Encodable? = nil, decoding: T.Type = T.self) throws -> T {
@@ -233,8 +216,7 @@ public final class CoreClient: @unchecked Sendable {
     // HttpClient/Jar and the internal session are thread-safe; auth's anonymous
     // cookie sequence and remote mutations retain their own serial boundary.
     private static let concurrentSafeMethods: Set<String> = [
-        "sponsor_block.labels",
-        "sponsor_block.segments",
+        "sponsor_block.annotations",
         "session.check", "feed.home", "feed.popular", "live.feed", "live.room_info",
         "live.playurl", "live.danmaku_info", "live.danmaku_history", "video.playurl",
         "video.offline_playurl", "pgc.playurl", "pgc.offline_playurl", "pgc.season",

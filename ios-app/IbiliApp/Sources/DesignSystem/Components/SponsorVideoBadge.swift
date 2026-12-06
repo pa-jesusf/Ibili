@@ -1,11 +1,11 @@
 import SwiftUI
 
 struct SponsorVideoBadge: UIViewRepresentable {
-    let bvid: String
+    let key: SponsorVideoKey
 
     func makeUIView(context: Context) -> SponsorVideoBadgeView { SponsorVideoBadgeView() }
-    func updateUIView(_ view: SponsorVideoBadgeView, context: Context) { view.configure(bvid: bvid) }
-    static func dismantleUIView(_ view: SponsorVideoBadgeView, coordinator: ()) { view.configure(bvid: "") }
+    func updateUIView(_ view: SponsorVideoBadgeView, context: Context) { view.configure(key) }
+    static func dismantleUIView(_ view: SponsorVideoBadgeView, coordinator: ()) { view.configure(nil) }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: SponsorVideoBadgeView, context: Context) -> CGSize? {
         uiView.intrinsicContentSize
     }
@@ -14,7 +14,7 @@ struct SponsorVideoBadge: UIViewRepresentable {
 final class SponsorVideoBadgeView: UIView {
     private let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let label = UILabel()
-    private var bvid = ""
+    private var key: SponsorVideoKey?
     private var task: Task<Void, Never>?
     private var enabled = true
 
@@ -48,10 +48,10 @@ final class SponsorVideoBadgeView: UIView {
         super.didMoveToWindow()
         if window == nil { task?.cancel(); task = nil } else { load() }
     }
-    func configure(bvid: String) {
-        guard self.bvid != bvid else { return }
+    func configure(_ key: SponsorVideoKey?) {
+        guard self.key != key else { return }
         task?.cancel(); task = nil
-        self.bvid = bvid
+        self.key = key
         show(nil)
         load()
     }
@@ -66,13 +66,12 @@ final class SponsorVideoBadgeView: UIView {
     private func load() {
         enabled = AppSettings.shared.sponsorBlockEnabled
         guard window != nil, enabled, task == nil,
-              SponsorVideoLabelRepository.prefix(for: bvid) != nil else { return }
-        let expected = bvid
+              let key, key.hasValidBVID else { return }
         task = Task { [weak self] in
             // Recycled cards that fly past the viewport need no lookup.
             do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
-            let category = await SponsorVideoLabelRepository.shared.label(for: expected)
-            guard !Task.isCancelled, let self, self.bvid == expected, self.enabled else { return }
+            let category = await SponsorBlockRepository.shared.label(for: key)
+            guard !Task.isCancelled, let self, self.key == key, self.enabled else { return }
             self.task = nil
             self.show(category)
         }

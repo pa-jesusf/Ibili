@@ -51,8 +51,9 @@ struct SponsorConfiguration: Equatable, Sendable {
 struct SponsorVideoKey: Codable, Hashable, Sendable {
     let bvid: String
     let cid: Int64
-    var isValid: Bool {
-        cid > 0 && bvid.count == 12 && bvid.hasPrefix("BV")
+    var isValid: Bool { cid > 0 && hasValidBVID }
+    var hasValidBVID: Bool {
+        bvid.count == 12 && bvid.hasPrefix("BV")
             && bvid.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
     }
     var fileName: String { "\(bvid)-\(cid).json" }
@@ -83,14 +84,26 @@ struct SponsorSegment: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+struct SponsorAnnotations: Decodable, Sendable {
+    let segments: [SponsorSegment]
+    var fullLabel: SponsorCategory? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case segments
+        case fullLabel = "full_label"
+    }
+}
+
 struct SponsorSnapshot: Codable, Equatable, Sendable {
     let schemaVersion: Int
     let key: SponsorVideoKey
     let fetchedAt: Date
     let segments: [SponsorSegment]
+    var fullLabel: SponsorCategory? = nil
+
     func isFresh(at date: Date) -> Bool {
         let age = date.timeIntervalSince(fetchedAt)
-        return age >= 0 && age < (segments.isEmpty ? 15 * 60 : 60 * 60)
+        return schemaVersion == 2 && age >= 0 && age < (segments.isEmpty && fullLabel == nil ? 15 * 60 : 60 * 60)
     }
 }
 

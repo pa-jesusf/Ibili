@@ -22,6 +22,36 @@ final class PlayerDanmakuOverlayTests: XCTestCase {
         XCTAssertEqual(canvas.frame.height, 220)
     }
 
+    func testAVKitControlInsetsDoNotPushFirstLaneDown() {
+        let window = DanmakuTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.cameraInsets = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        let host = UIViewController()
+        window.rootViewController = host
+        host.view.frame = window.bounds
+        host.additionalSafeAreaInsets.top = 230
+        window.makeKeyAndVisible()
+        let canvas = DanmakuCanvasView(), overlay = PlayerDanmakuOverlayView(canvas: canvas)
+        host.view.addSubview(overlay)
+        overlay.frame = host.view.bounds
+        host.view.layoutIfNeeded()
+        overlay.layoutSubviews()
+        XCTAssertGreaterThan(overlay.safeAreaInsets.top, 59)
+        XCTAssertEqual(canvas.frame.minY, 59, accuracy: 0.5)
+    }
+
+    func testScrollingAboveWindowDoesNotTurnScrollDistanceIntoTopPadding() {
+        let window = DanmakuTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let canvas = DanmakuCanvasView(), overlay = PlayerDanmakuOverlayView(canvas: canvas)
+        window.addSubview(overlay)
+        overlay.frame = CGRect(x: 0, y: -180, width: 390, height: 400)
+        window.cameraInsets.top = 59
+        overlay.layoutSubviews()
+        XCTAssertEqual(canvas.frame.minY, 59)
+        window.cameraInsets.top = 0
+        overlay.layoutSubviews()
+        XCTAssertEqual(canvas.frame.minY, 0)
+    }
+
     func testRotationAndWindowMigrationRecalculateTheProtectedBoundary() {
         let portrait = DanmakuTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         portrait.cameraInsets = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)

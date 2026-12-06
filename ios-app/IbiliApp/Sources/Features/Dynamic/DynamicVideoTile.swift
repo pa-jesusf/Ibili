@@ -54,7 +54,7 @@ struct DynamicVideoTile: View {
         }
         .frame(width: contentWidth, height: height)
         .overlay(alignment: .topLeading) {
-            SponsorVideoBadge(bvid: video.bvid)
+            SponsorVideoBadge(key: SponsorVideoKey(bvid: video.bvid, cid: video.cid))
                 .fixedSize()
                 .padding(8)
                 .allowsHitTesting(false)

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Top-level search screen. The root content host owns the `NavigationStack`;
-/// this view owns the system search field only on legacy tabs.
+/// this view owns the system search field on iPad and legacy tabs.
 struct SearchView: View {
     @ObservedObject var vm: SearchViewModel
     @ObservedObject var history: SearchHistoryStore
@@ -49,7 +49,9 @@ struct SearchView: View {
     private func searchFieldHostIfNeeded<Content: View>(_ content: Content) -> some View {
         if hostsSearchField {
             content
-                .searchable(text: $vm.query, prompt: "搜索视频、UP主、番剧")
+                .searchable(text: $vm.query,
+                            placement: UIDevice.current.userInterfaceIdiom == .pad ? .navigationBarDrawer(displayMode: .always) : .automatic,
+                            prompt: "搜索视频、UP主、番剧")
                 .onSubmit(of: .search, submitCurrentQuery)
                 .onChange(of: vm.query) { newValue in
                     vm.handleQueryTextChanged(newValue)

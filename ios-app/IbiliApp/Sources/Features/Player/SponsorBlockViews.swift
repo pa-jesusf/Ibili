@@ -11,7 +11,7 @@ struct SponsorBlockSettingsView: View {
                 Toggle("显示自动跳过提示", isOn: $settings.sponsorBlockNotifications)
                     .disabled(!settings.sponsorBlockEnabled)
             } footer: {
-                Text("按需获取社区标记。启用后会向 BilibiliSponsorBlock 服务发送当前视频的 BV 号和分 P 标识，不发送登录凭据。")
+                Text("按需获取社区标记。启用后会向 BilibiliSponsorBlock 服务发送可见视频卡片或当前播放视频的 BV 号和分 P 标识，不发送登录凭据。")
             }
             Section("片段类型") {
                 ForEach(SponsorCategory.allCases) { category in
@@ -52,7 +52,8 @@ struct SponsorBlockSettingsView: View {
                 Text("已随离线视频保存的标记会保留。社区标记可能存在误差，可在播放提示中撤销，或为当前视频停用。")
             }
             Section {
-                Link("BilibiliSponsorBlock", destination: URL(string: "https://github.com/hanydd/BilibiliSponsorBlock")!)
+                Link("空降助手社区维护版", destination: URL(string: "https://github.com/yingluom/BilibiliSponsorBlock")!)
+                Link("社区标注数据与许可", destination: URL(string: "https://bili-community-segments-pilot-20261205.young-heart-7bbd.workers.dev/community/license")!)
             }
         }
         .navigationTitle("空降助手")

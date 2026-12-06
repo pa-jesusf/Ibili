@@ -640,11 +640,7 @@ struct PackagingOfflineBuildArgs {
 
 fn handle(c: &IbiliCore, method: &str, args: Value) -> Result<Value, CoreError> {
     match method {
-        "sponsor_block.labels" => {
-            let request = serde_json::from_value(args)?;
-            to_value(ibili_core::sponsor_block::query_labels(request)?)
-        }
-        "sponsor_block.segments" => {
+        "sponsor_block.annotations" => {
             let request = serde_json::from_value(args)?;
             to_value(ibili_core::sponsor_block::query(request)?)
         }

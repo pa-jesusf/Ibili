@@ -36,7 +36,6 @@ xcrun swiftc -swift-version 5 -enable-testing -emit-library -emit-module -module
     "$SOURCES/Features/Player/DanmakuBulletLayer.swift" \
     "$SOURCES/App/AppVersion.swift" \
     "$SOURCES/Features/Player/SponsorBlockTypes.swift" \
-    "$SOURCES/Features/Player/SponsorVideoLabels.swift" \
     "$SOURCES/Features/Player/SponsorBlockRepository.swift" \
     "$SOURCES/Features/Player/SponsorBlockPlaybackCoordinator.swift" \
     "$SOURCES/Features/Player/InteractiveExpression.swift" \

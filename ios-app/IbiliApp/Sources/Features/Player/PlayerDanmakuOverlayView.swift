@@ -30,10 +30,15 @@ final class PlayerDanmakuOverlayView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let safeTop = window.map {
-            convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.minY + $0.safeAreaInsets.top), from: $0).y
+        // AVKit may reserve space for transport controls in the overlay's
+        // own safe area. Only the window boundary protects a physical cutout.
+        let top = window.map { window -> CGFloat in
+            let band = CGRect(x: window.bounds.minX, y: window.bounds.minY,
+                              width: window.bounds.width, height: window.safeAreaInsets.top)
+            let overlap = convert(bounds, to: window).intersection(band)
+            guard !overlap.isEmpty else { return 0 }
+            return min(bounds.height, overlap.height)
         } ?? 0
-        let top = min(bounds.height, max(0, safeAreaInsets.top, safeTop - bounds.minY))
         let target = CGRect(x: bounds.minX, y: bounds.minY + top, width: bounds.width, height: max(0, bounds.height - top))
         if canvas.frame != target { canvas.frame = target }
     }

@@ -196,7 +196,7 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
                 return
             }
             do {
-                let result = try await repository.refresh(key, force: force)
+                let result = try await repository.refresh(key)
                 guard self.matches(expected, player: player, item: item), self.syncGeneration == syncID, !Task.isCancelled else { return }
                 self.apply(result)
                 self.syncState = result.segments.isEmpty ? .empty : .ready

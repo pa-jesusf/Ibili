@@ -167,7 +167,6 @@ struct RootView: View {
                         .zIndex(1)
                 }
             }
-            .environment(\.rootBottomSafeAreaInset, proxy.safeAreaInsets.bottom)
             .onChange(of: usesSplit) { splitActive in
                 if splitActive {
                     releaseDismissedPlayerHostWork?.cancel()
@@ -274,13 +273,15 @@ struct RootView: View {
                     .environmentObject(router)
                     .environmentObject(presentationGuard)
                     .tint(.white)
-                    .frame(width: splitMetrics.rightWidth, height: size.height)
+                    .frame(width: splitMetrics.rightWidth)
+                    .frame(maxHeight: .infinity)
                     .clipped()
+                    .ignoresSafeArea(.keyboard, edges: router.foregroundPlayerRouteID == nil ? [] : .bottom)
                     .offset(x: splitMetrics.leftWidth + 1 + splitMetrics.rightWidth * (1 - splitDetailProgress))
                     .opacity(usesSplit ? 1 : 0)
                     .allowsHitTesting(usesSplit)
             }
-            .frame(width: size.width, height: size.height, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(IbiliTheme.background.ignoresSafeArea())
         } else {
             MainTabView(
@@ -1574,12 +1575,8 @@ private struct MainTabView: View {
     @Binding var searchRootContentPath: [RootContentRoute]
     let onMediaRoutesChanged: () -> Void
     @StateObject private var tabReselect = TabReselectSignals()
-    @StateObject private var searchViewModel = SearchViewModel()
-    @StateObject private var searchHistory = SearchHistoryStore()
-    @StateObject private var searchCoordinator = RootSearchCoordinator()
     @State private var homeSection: HomeFeedSection = .recommend
     @State private var dynamicScope: DynamicFeedScope = .all
-    @State private var isSearchFiltersSheetPresented = false
 
     var body: some View {
         // On iOS 18+ we use the new `Tab(role: .search)` initializer
@@ -1606,24 +1603,9 @@ private struct MainTabView: View {
                         ProfileView()
                     }
                 }
-                Tab(value: MainTab.search, role: .search) {
-                    rootContentStack(name: "root-search", tab: .search, path: $searchRootContentPath) {
-                        searchTabView
-                    }
-                    .searchable(
-                        text: $searchViewModel.query,
-                        isPresented: searchPresentationBinding,
-                        prompt: "搜索视频、UP主、番剧"
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .onSubmit(of: .search, submitCurrentQuery)
-                    .onChange(of: searchViewModel.query) { newValue in
-                        searchViewModel.handleQueryTextChanged(newValue)
-                        if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            searchCoordinator.send(.queryCleared)
-                        }
-                    }
+                Tab("搜索", systemImage: "magnifyingglass", value: MainTab.search,
+                    role: UIDevice.current.userInterfaceIdiom == .pad ? nil : .search) {
+                    searchStack
                 }
             }
             .tint(IbiliTheme.accent)
@@ -1644,13 +1626,7 @@ private struct MainTabView: View {
                     .tabItem { Label("动态", systemImage: "sparkles") }
                     .tag(MainTab.dynamic)
 
-                rootContentStack(name: "root-search", tab: .search, path: $searchRootContentPath) {
-                    SearchView(
-                        vm: searchViewModel,
-                        history: searchHistory,
-                        isFiltersSheetPresented: $isSearchFiltersSheetPresented
-                    )
-                }
+                searchStack
                     .tabItem { Label("搜索", systemImage: "magnifyingglass") }
                     .tag(MainTab.search)
 
@@ -1683,20 +1659,9 @@ private struct MainTabView: View {
         }
     }
 
-    @ViewBuilder
-    private var searchTabView: some View {
-        SearchView(
-            vm: searchViewModel,
-            history: searchHistory,
-            isFiltersSheetPresented: $isSearchFiltersSheetPresented,
-            hostsSearchField: false,
-            onSearchSubmitted: {
-                searchCoordinator.send(.submitted)
-            },
-            onReturnToLanding: {
-                searchCoordinator.send(.queryCleared)
-            }
-        )
+    private var searchStack: some View {
+        SearchTabStack(path: $searchRootContentPath, onMediaRoutesChanged: onMediaRoutesChanged,
+                       activateForRestoration: { selectedTab = .search })
     }
 
     private func tabReselectObserver(order: [MainTab]) -> some View {
@@ -1740,6 +1705,48 @@ private struct MainTabView: View {
         .allowsHitTesting(false)
     }
 
+}
+
+private struct SearchTabStack: View {
+    @Binding var path: [RootContentRoute]
+    let onMediaRoutesChanged: () -> Void
+    let activateForRestoration: () -> Void
+    @StateObject private var searchViewModel = SearchViewModel()
+    @StateObject private var searchHistory = SearchHistoryStore()
+    @StateObject private var searchCoordinator = RootSearchCoordinator()
+    @State private var isSearchFiltersSheetPresented = false
+
+    var body: some View {
+        if #available(iOS 18.0, *), UIDevice.current.userInterfaceIdiom != .pad {
+            stack(hostsSearchField: false)
+                .searchable(text: $searchViewModel.query, isPresented: searchPresentationBinding,
+                            prompt: "搜索视频、UP主、番剧")
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit(of: .search, submitCurrentQuery)
+                .onChange(of: searchViewModel.query) { value in
+                    searchViewModel.handleQueryTextChanged(value)
+                    if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        searchCoordinator.send(.queryCleared)
+                    }
+                }
+        } else {
+            stack(hostsSearchField: true)
+        }
+    }
+
+    private func stack(hostsSearchField: Bool) -> some View {
+        RootContentNavigationStack(name: "root-search", path: $path,
+                                   onMediaRoutesChanged: onMediaRoutesChanged,
+                                   activateForRestoration: activateForRestoration) {
+            SearchView(vm: searchViewModel, history: searchHistory,
+                       isFiltersSheetPresented: $isSearchFiltersSheetPresented,
+                       hostsSearchField: hostsSearchField,
+                       onSearchSubmitted: { searchCoordinator.send(.submitted) },
+                       onReturnToLanding: { searchCoordinator.send(.queryCleared) })
+        }
+    }
+
     private func submitCurrentQuery() {
         NavigationTrace.withUserAction("search.submit", metadata: [
             "query": searchViewModel.query,
@@ -1756,7 +1763,6 @@ private struct MainTabView: View {
             get: { searchCoordinator.isPresented },
             set: { isPresented in
                 NavigationTrace.log("系统搜索呈现变化", metadata: [
-                    "selectedTab": "\(selectedTab)",
                     "isPresented": String(isPresented),
                     "phase": "\(searchCoordinator.state.phase)",
                 ])
@@ -1768,7 +1774,7 @@ private struct MainTabView: View {
 
 private struct SearchTabActivationModifier: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom != .pad {
             content.tabViewSearchActivation(.searchTabSelection)
         } else {
             content

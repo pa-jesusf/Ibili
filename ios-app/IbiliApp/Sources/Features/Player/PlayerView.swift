@@ -2896,7 +2896,7 @@ struct PlayerView: View {
         .background(IbiliTheme.background)
     }
 
-    var body: some View {
+    private func playerPage(detailWidth: CGFloat, detailLeadingInset: CGFloat, bottomInset: CGFloat) -> some View {
         GeometryReader { proxy in
             let layoutMetrics = PlayerPageLayoutMetrics(
                 viewportSize: proxy.size,
@@ -3022,11 +3022,10 @@ struct PlayerView: View {
                                 .background(IbiliTheme.background)
                             }
                         }
-                        .frame(
-                            width: playerWidth,
-                            height: detailViewportHeight,
-                            alignment: .top
-                        )
+                        .environment(\.rootBottomSafeAreaInset, bottomInset)
+                        .frame(width: detailWidth, height: detailViewportHeight, alignment: .top)
+                        .padding(.leading, usesPhoneLandscapePresentation ? detailLeadingInset : 0)
+                        .frame(width: playerWidth, alignment: .leading)
                     }
                     .frame(width: playerWidth, alignment: .top)
                 }
@@ -3049,10 +3048,16 @@ struct PlayerView: View {
             }
             .background(IbiliTheme.background)
         }
-        .ignoresSafeArea(
-            .container,
-            edges: playerPageIgnoredSafeAreaEdges
-        )
+    }
+
+    var body: some View {
+        GeometryReader { safeViewport in
+            playerPage(detailWidth: safeViewport.size.width,
+                       detailLeadingInset: safeViewport.safeAreaInsets.leading,
+                       bottomInset: safeViewport.safeAreaInsets.bottom)
+                .ignoresSafeArea(.container, edges: playerPageIgnoredSafeAreaEdges)
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(
             hidesPhoneLandscapeNavigationBar ? Visibility.hidden : Visibility.visible,

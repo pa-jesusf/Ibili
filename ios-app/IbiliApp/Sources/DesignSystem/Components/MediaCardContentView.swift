@@ -90,7 +90,7 @@ final class MediaCardContentView: UIView {
     deinit { imageTask?.cancel() }
 
     func reset() {
-        sponsorBadge.configure(bvid: "")
+        sponsorBadge.configure(nil)
         imageTask?.cancel()
         imageTask = nil
         representedRequest = nil
@@ -163,7 +163,7 @@ final class MediaCardContentView: UIView {
         isUserInteractionEnabled = menu != nil
         guard self.model != model || configuredWidth != targetWidth else { return }
         self.model = model
-        sponsorBadge.configure(bvid: model.identity.bvid)
+        sponsorBadge.configure(SponsorVideoKey(bvid: model.identity.bvid, cid: model.identity.cid))
         configuredWidth = targetWidth
         titleLabel.text = model.title
         authorLabel.text = model.author

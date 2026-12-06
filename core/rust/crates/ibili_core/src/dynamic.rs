@@ -338,7 +338,7 @@ fn flatten_dynamic_item(w: DynItemWire) -> Option<DynamicItem> {
         video = Some(DynamicVideo {
             aid: arc.aid.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0),
             bvid: arc.bvid.unwrap_or_default(),
-            cid: 0,
+            cid: arc.cid.unwrap_or(0),
             ep_id: 0,
             season_id: 0,
             is_pgc: false,
@@ -397,7 +397,7 @@ fn flatten_dynamic_item(w: DynItemWire) -> Option<DynamicItem> {
         video = Some(DynamicVideo {
             aid: pgc.aid.unwrap_or(0),
             bvid: pgc.bvid.unwrap_or_default(),
-            cid: 0,
+            cid: pgc.cid.unwrap_or(0),
             ep_id: pgc.epid.unwrap_or(0),
             season_id: pgc.season_id.unwrap_or(0),
             is_pgc: true,
@@ -558,6 +558,8 @@ struct DynMajorWire {
 
 #[derive(Default, Deserialize)]
 struct DynArchiveWire {
+    #[serde(default, deserialize_with = "lenient_i64")]
+    cid: Option<i64>,
     #[serde(default, deserialize_with = "lenient_string")]
     aid: Option<String>,
     #[serde(default, deserialize_with = "lenient_string")]
@@ -620,6 +622,8 @@ struct DynArticleWire {
 
 #[derive(Default, Deserialize)]
 struct DynPgcWire {
+    #[serde(default, deserialize_with = "lenient_i64")]
+    cid: Option<i64>,
     #[serde(default, deserialize_with = "lenient_i64")]
     aid: Option<i64>,
     #[serde(default, deserialize_with = "lenient_string")]
@@ -861,7 +865,7 @@ mod tests {
                     serde_json::from_value(json!({
                         "id_str": "123", "type": "DYNAMIC_TYPE_AV",
                         "modules": {"module_dynamic": {"major": {major_kind: {
-                            "aid": "456", "bvid": "BV1fk4y1E7r3", "stat": stat,
+                            "aid": "456", "bvid": "BV1fk4y1E7r3", "cid": "42", "stat": stat,
                         }}}}
                     }))
                     .unwrap(),
@@ -869,6 +873,7 @@ mod tests {
                 .unwrap();
                 let video = item.video.unwrap();
                 assert_eq!(video.aid, 456);
+                assert_eq!(video.cid, 42);
                 assert_eq!(video.bvid, "BV1fk4y1E7r3");
                 assert!(!video.play_label.is_empty());
                 assert!(!video.danmaku_label.is_empty());

@@ -40,10 +40,10 @@ final class SponsorBlockTests: XCTestCase {
         let release = DispatchSemaphore(value: 0)
         let core = CoreClient { method, _ in
             switch method {
-            case "sponsor_block.segments":
+            case "sponsor_block.annotations":
                 entered.fulfill()
                 guard release.wait(timeout: .now() + 5) == .success else { throw URLError(.timedOut) }
-                return #"{"ok":true,"data":[]}"#
+                return #"{"ok":true,"data":{"segments":[],"full_label":null}}"#
             case "feed.home":
                 independent.fulfill()
                 return #"{"ok":true,"data":{"items":[],"has_more":false,"next_idx":0}}"#
@@ -53,7 +53,7 @@ final class SponsorBlockTests: XCTestCase {
             default: throw URLError(.badServerResponse)
             }
         }
-        let community = Task { try await core.fetchSponsorSegments(bvid: key.bvid, cid: key.cid, forceRefresh: false, version: "test") }
+        let community = Task { try await core.fetchSponsorAnnotations(key, priority: .userInitiated) }
         await fulfillment(of: [entered], timeout: 2)
         let read = Task { try await core.perform { try $0.feedHome() } }
         let write = Task { try await core.perform { try $0.archiveDislike(aid: 1) } }
@@ -92,8 +92,8 @@ final class SponsorBlockTests: XCTestCase {
 
     func testPositiveAndNegativeCacheExpiry() {
         let now = Date(timeIntervalSince1970: 1_000)
-        let positive = SponsorSnapshot(schemaVersion: 1, key: key, fetchedAt: now, segments: [segment("a", 1, 2)])
-        let empty = SponsorSnapshot(schemaVersion: 1, key: key, fetchedAt: now, segments: [])
+        let positive = SponsorSnapshot(schemaVersion: 2, key: key, fetchedAt: now, segments: [segment("a", 1, 2)])
+        let empty = SponsorSnapshot(schemaVersion: 2, key: key, fetchedAt: now, segments: [])
         XCTAssertTrue(positive.isFresh(at: now.addingTimeInterval(3599)))
         XCTAssertFalse(positive.isFresh(at: now.addingTimeInterval(3600)))
         XCTAssertTrue(empty.isFresh(at: now.addingTimeInterval(899)))
@@ -116,7 +116,7 @@ final class SponsorBlockTests: XCTestCase {
         XCTAssertEqual(firstResult, secondResult)
         let count = await gate.count
         XCTAssertEqual(count, 1)
-        let reloaded = SponsorBlockRepository(directory: directory) { _, _ in XCTFail("Cache read should not fetch"); return [] }
+        let reloaded = SponsorBlockRepository(directory: directory) { _, _ in XCTFail("Cache read should not fetch"); return SponsorAnnotations(segments: []) }
         let disk = await reloaded.cached(key)
         XCTAssertEqual(disk, firstResult)
     }
@@ -134,7 +134,7 @@ final class SponsorBlockTests: XCTestCase {
         await gate.succeed([segment("a", 1, 2)])
         let snapshot = try await initial.value
         await repository.pin(snapshot, to: offlineDirectory)
-        let refresh = Task { try await repository.refresh(self.key, force: true) }
+        let refresh = Task { try await repository.refresh(self.key) }
         await gate.waitForRequest()
         await gate.fail()
         do { _ = try await refresh.value; XCTFail("Must report service failure") } catch {}
@@ -189,7 +189,7 @@ final class SponsorBlockTests: XCTestCase {
     func testOfflineOnlyDoesNotRequestNetwork() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let repository = SponsorBlockRepository(directory: directory) { _, _ in XCTFail("Offline playback must not fetch"); return [] }
+        let repository = SponsorBlockRepository(directory: directory) { _, _ in XCTFail("Offline playback must not fetch"); return SponsorAnnotations(segments: []) }
         let coordinator = SponsorBlockPlaybackCoordinator(sessionID: UUID(), repository: repository)
         let item = AVPlayerItem(asset: AVMutableComposition())
         let player = AVPlayer(playerItem: item)
@@ -216,7 +216,7 @@ final class SponsorBlockTests: XCTestCase {
         let positioned = await player.seek(to: CMTime(seconds: 3, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         XCTAssertTrue(positioned)
         let values = [segment("ad", 2, 6, duration: 10), segment("overlap", 5, 8, duration: 10)]
-        let repository = SponsorBlockRepository(directory: directory.appendingPathComponent("cache")) { _, _ in values }
+        let repository = SponsorBlockRepository(directory: directory.appendingPathComponent("cache")) { _, _ in SponsorAnnotations(segments: values) }
         let coordinator = SponsorBlockPlaybackCoordinator(sessionID: UUID(), repository: repository)
         defer { coordinator.detach() }
         coordinator.bind(player: player, item: item, key: key, offlineOnly: false, offlineDirectories: [],
@@ -261,7 +261,7 @@ final class SponsorBlockTests: XCTestCase {
         defer { player.pause(); player.replaceCurrentItem(with: nil) }
         let item = try XCTUnwrap(player.currentItem)
         let values = [segment("ad", 2, 8, duration: 10)]
-        let repository = SponsorBlockRepository(directory: directory.appendingPathComponent("cache")) { _, _ in values }
+        let repository = SponsorBlockRepository(directory: directory.appendingPathComponent("cache")) { _, _ in SponsorAnnotations(segments: values) }
         let coordinator = SponsorBlockPlaybackCoordinator(sessionID: UUID(), repository: repository)
         defer { coordinator.detach() }
         coordinator.bind(player: player, item: item, key: key, offlineOnly: false, offlineDirectories: [],
@@ -296,7 +296,7 @@ final class SponsorBlockTests: XCTestCase {
         defer { player.pause(); player.replaceCurrentItem(with: nil) }
         let item = try XCTUnwrap(player.currentItem)
         let values = [segment("ad", 2, 8, duration: 10)]
-        let repository = SponsorBlockRepository(directory: directory.appendingPathComponent("cache")) { _, _ in values }
+        let repository = SponsorBlockRepository(directory: directory.appendingPathComponent("cache")) { _, _ in SponsorAnnotations(segments: values) }
         let coordinator = SponsorBlockPlaybackCoordinator(sessionID: UUID(), repository: repository)
         defer { coordinator.detach() }
         coordinator.bind(player: player, item: item, key: key, offlineOnly: false, offlineDirectories: [],
@@ -322,7 +322,7 @@ final class SponsorBlockTests: XCTestCase {
         let values = [segment("first", 0.251, 0.653, duration: 10),
                       segment("second", 1.017, 1.479, duration: 10),
                       segment("third", 1.823, 2.367, duration: 10)]
-        let repository = SponsorBlockRepository(directory: directory.appendingPathComponent("cache")) { _, _ in values }
+        let repository = SponsorBlockRepository(directory: directory.appendingPathComponent("cache")) { _, _ in SponsorAnnotations(segments: values) }
         let coordinator = SponsorBlockPlaybackCoordinator(sessionID: UUID(), repository: repository)
         defer { coordinator.detach() }
         coordinator.bind(player: player, item: item, key: key, offlineOnly: false, offlineDirectories: [],
@@ -367,7 +367,7 @@ final class SponsorBlockTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let values = [segment("opening", 0, 20)]
-        let repository = SponsorBlockRepository(directory: directory) { _, _ in values }
+        let repository = SponsorBlockRepository(directory: directory) { _, _ in SponsorAnnotations(segments: values) }
         let coordinator = SponsorBlockPlaybackCoordinator(sessionID: UUID(), repository: repository)
         defer { coordinator.detach() }
         let item = SponsorTestItem(asset: AVMutableComposition())
@@ -442,7 +442,7 @@ final class SponsorBlockTests: XCTestCase {
         defer { player.pause(); player.replaceCurrentItem(with: nil) }
         let item = try XCTUnwrap(player.currentItem)
         let oldSegment = segment("old", 2, 8, duration: 10)
-        let repository = SponsorBlockRepository(directory: directory.appendingPathComponent("cache")) { _, _ in [oldSegment] }
+        let repository = SponsorBlockRepository(directory: directory.appendingPathComponent("cache")) { _, _ in SponsorAnnotations(segments: [oldSegment]) }
         let coordinator = SponsorBlockPlaybackCoordinator(sessionID: UUID(), repository: repository)
         coordinator.bind(player: player, item: item, key: key, offlineOnly: false, offlineDirectories: [],
                          configuration: SponsorConfiguration(enabled: true), playbackAllowed: true)
@@ -524,12 +524,13 @@ private actor SponsorRequestGate {
     private var continuation: CheckedContinuation<[SponsorSegment], Error>?
     private var requestWaiter: CheckedContinuation<Void, Never>?
     private(set) var count = 0
-    func fetch() async throws -> [SponsorSegment] {
+    func fetch() async throws -> SponsorAnnotations {
         count += 1
-        return try await withCheckedThrowingContinuation { continuation in
+        let segments = try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
             requestWaiter?.resume(); requestWaiter = nil
         }
+        return SponsorAnnotations(segments: segments)
     }
     func waitForRequest() async {
         if continuation != nil { return }
