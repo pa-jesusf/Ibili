@@ -319,136 +319,28 @@ final class OfflineDownloadService: ObservableObject {
         let workDir = workDirectory(for: metadata.id)
         do {
             metadata.status = .resolving
-            metadata.updatedAt = Date()
-            upsert(metadata)
-            writeMetadata(metadata, to: directory)
-            func resolve() async throws -> OfflinePlayUrlDTO {
-                return try await CoreClient.shared.perform(priority: .userInitiated) { core in
-                    if request.item.isPGC {
-                        return try core.pgcOfflinePlayUrl(
-                            aid: request.item.aid,
-                            cid: request.item.cid,
-                            epID: request.item.epID,
-                            seasonID: request.item.seasonID,
-                            qn: request.qn,
-                            audioQn: request.audioQn,
-                            cdn: request.cdn
-                        )
-                    }
-                    return try core.offlinePlayUrl(
-                        aid: request.item.aid,
-                        bvid: request.item.bvid,
-                        cid: request.item.cid,
-                        qn: request.qn,
-                        audioQn: request.audioQn,
-                        cdn: request.cdn
-                    )
-                }
-            }
-            var offline = try await resolve()
+            commitState(&metadata, to: directory)
+            let offline = try await resolve(request)
             try Task.checkCancellation()
-            let trimmedAudioURL = offline.play.audioUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasSeparateAudio = trimmedAudioURL?.isEmpty == false
-            let storageMode = hasSeparateAudio ? "bilibili_dash" : "bilibili_single"
-            let videoFileName = hasSeparateAudio
-                ? nativeDashVideoFileName
-                : Self.singleStreamFileName(for: offline.play)
-            let audioFileName = hasSeparateAudio ? nativeDashAudioFileName : nil
-
-            metadata.qn = offline.play.quality
-            metadata.audioQn = offline.play.audioQuality
-            metadata.qnLabel = qualityLabel(for: offline.play)
-            metadata.audioQnLabel = offline.play.audioQualityLabel
-            metadata.videoFileName = videoFileName
-            metadata.audioFileName = audioFileName
-            metadata.indexFileName = indexFileName
-            metadata.storageMode = storageMode
-            metadata.streamType = offline.play.streamType
-            metadata.videoCodec = offline.play.videoCodec
-            metadata.audioCodec = offline.play.audioCodec
-            metadata.videoWidth = offline.play.videoWidth
-            metadata.videoHeight = offline.play.videoHeight
-            metadata.videoFrameRate = offline.play.videoFrameRate
-            metadata.videoRange = offline.play.videoRange
+            configure(&metadata, for: offline.play)
             metadata.status = .downloading
             metadata.downloadSpeedBytesPerSecond = 0
             metadata.downloadProgressNote = nil
-            metadata.updatedAt = Date()
-            upsert(metadata)
-            writeMetadata(metadata, to: directory)
+            commitState(&metadata, to: directory)
 
             let subtitles = offline.play.subtitles
             async let snapshot = OfflineDetailStore.capture(item: request.item, directory: directory, subtitles: subtitles)
             let danmakuMetadata = metadata
             async let danmakuResult: Void = saveDanmaku(metadata: danmakuMetadata, directory: directory)
             let id = metadata.id
-            let downloader = OfflineMediaDownloader(automatic: request.cdn == MediaCDNService.auto.rawValue)
-            var files: [URL] = []
-            for attempt in 0...1 {
-                try Task.checkCancellation()
-                let play = offline.play
-                var inputs = [OfflineMediaDownloader.Input(name: videoFileName,
-                    urls: ([play.url] + play.backupUrls).compactMap(URL.init(string:)),
-                    encoding: "\(metadata.cid)/\(play.quality)/\(play.videoCodec)")]
-                if let audio = play.audioUrl, let audioFileName {
-                    inputs.append(.init(name: audioFileName,
-                        urls: ([audio] + play.audioBackupUrls).compactMap(URL.init(string:)),
-                        encoding: "\(metadata.cid)/\(play.audioQuality)/\(play.audioCodec)"))
-                }
-                do {
-                    files = try await downloader.download(inputs, directory: workDir, destination: directory) { [weak self] progress in
-                        await self?.applyDownloadProgress(id: id, progress: progress)
-                    }
-                    break
-                } catch {
-                    try Task.checkCancellation()
-                    guard attempt == 0, error is ProxyLoaderError || error is URLError else { throw error }
-                    if let network = error as? URLError, [.notConnectedToInternet, .networkConnectionLost].contains(network.code) {
-                        updateMemoryOnly(id: id) { $0.downloadProgressNote = "等待网络恢复"; $0.downloadSpeedBytesPerSecond = 0 }
-                        try await MediaNetwork.shared.waitForConnection()
-                    }
-                    let refreshed = try await resolve()
-                    guard refreshed.play.quality == play.quality, refreshed.play.audioQuality == play.audioQuality,
-                          refreshed.play.videoCodec == play.videoCodec, refreshed.play.audioCodec == play.audioCodec,
-                          (refreshed.play.audioUrl?.isEmpty == false) == hasSeparateAudio else {
-                        throw OfflineDownloadError.message("可用画质或编码已变化，请重新选择")
-                    }
-                    offline = refreshed
-                }
-            }
+            let (files, play) = try await transfer(offline.play, request: request, metadata: metadata,
+                                                   workDir: workDir, directory: directory)
             try Task.checkCancellation()
-            guard files.count == (hasSeparateAudio ? 2 : 1) else { throw ProxyLoaderError.invalidRange }
             if let latest = entries.first(where: { $0.id == id }) { metadata = latest }
             metadata.status = .remuxing
             metadata.downloadSpeedBytesPerSecond = 0
-            metadata.updatedAt = Date()
-            upsert(metadata)
-            writeMetadata(metadata, to: directory)
-            metadata.videoBytes = try files[0].resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
-            metadata.audioBytes = try files.dropFirst().first?.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
-            try replaceDownloadedFile(at: files[0], to: directory.appendingPathComponent(videoFileName))
-            if let audioFileName {
-                try replaceDownloadedFile(at: files[1], to: directory.appendingPathComponent(audioFileName))
-            }
-            let index = OfflineMediaIndex(
-                schemaVersion: 1,
-                storageMode: storageMode,
-                sourceType: metadata.sourceType,
-                aid: metadata.aid,
-                bvid: metadata.bvid,
-                cid: metadata.cid,
-                epID: metadata.epID,
-                seasonID: metadata.seasonID,
-                title: metadata.title,
-                author: metadata.author,
-                generatedAt: Date(),
-                play: offline.play,
-                videoFileName: videoFileName,
-                audioFileName: audioFileName,
-                danmakuFileName: danmakuFileName
-            )
-            try writeIndex(index, to: directory)
-
+            commitState(&metadata, to: directory)
+            try publish(files, play: play, metadata: &metadata, directory: directory)
             _ = await snapshot
             _ = try? await danmakuResult
             try Task.checkCancellation()
@@ -462,28 +354,10 @@ final class OfflineDownloadService: ObservableObject {
             metadata.downloadSpeedBytesPerSecond = 0
             metadata.downloadProgressNote = nil
             metadata.errorMessage = nil
-            metadata.updatedAt = Date()
-            upsert(metadata)
-            writeMetadata(metadata, to: directory)
-            if AppSettings.shared.sponsorBlockEnabled {
-                let key = SponsorVideoKey(bvid: metadata.bvid, cid: metadata.cid)
-                let server = AppSettings.shared.sponsorServer
-                let repository = SponsorBlockRepository.forServer(server)
-                // Community annotations are optional; their service must not
-                // hold up completion or turn a successful download into failure.
-                Task {
-                    guard key.isValid else { return }
-                    if let cached = await repository.cached(key), cached.isFresh(at: Date()) {
-                        guard AppSettings.shared.sponsorServer == server else { return }
-                        await repository.pin(cached, to: directory)
-                    } else if let snapshot = try? await repository.refresh(key) {
-                        guard AppSettings.shared.sponsorServer == server else { return }
-                        await repository.pin(snapshot, to: directory)
-                    }
-                }
-            }
+            commitState(&metadata, to: directory)
+            pinSponsorAnnotations(for: metadata, directory: directory)
             try? fileManager.removeItem(at: workDir)
-            AppLog.info("offline", "离线缓存完成", metadata: ["id": metadata.id, "storageMode": storageMode])
+            AppLog.info("offline", "离线缓存完成", metadata: ["id": metadata.id, "storageMode": metadata.storageMode ?? ""])
         } catch {
             // Pause and delete own the visible state. A replacement cannot
             // start until the cancelled generation has drained all writers.
@@ -492,10 +366,164 @@ final class OfflineDownloadService: ObservableObject {
             metadata.status = .failed
             metadata.errorMessage = error.localizedDescription
             metadata.downloadSpeedBytesPerSecond = 0
-            metadata.updatedAt = Date()
-            upsert(metadata)
-            writeMetadata(metadata, to: directory)
+            commitState(&metadata, to: directory)
             AppLog.error("offline", "离线缓存失败", error: error, metadata: ["id": metadata.id])
+        }
+    }
+
+    private func commitState(_ metadata: inout OfflineDownloadMetadata, to directory: URL) {
+        metadata.updatedAt = Date()
+        upsert(metadata)
+        writeMetadata(metadata, to: directory)
+    }
+
+    private func resolve(_ request: OfflineDownloadRequest) async throws -> OfflinePlayUrlDTO {
+        return try await CoreClient.shared.perform(priority: .userInitiated) { core in
+            if request.item.isPGC {
+                return try core.pgcOfflinePlayUrl(
+                    aid: request.item.aid,
+                    cid: request.item.cid,
+                    epID: request.item.epID,
+                    seasonID: request.item.seasonID,
+                    qn: request.qn,
+                    audioQn: request.audioQn,
+                    cdn: request.cdn
+                )
+            }
+            return try core.offlinePlayUrl(
+                aid: request.item.aid,
+                bvid: request.item.bvid,
+                cid: request.item.cid,
+                qn: request.qn,
+                audioQn: request.audioQn,
+                cdn: request.cdn
+            )
+        }
+    }
+
+    private func storageMode(audioFileName: String?) -> String {
+        audioFileName == nil ? "bilibili_single" : "bilibili_dash"
+    }
+
+    private func configure(_ metadata: inout OfflineDownloadMetadata, for play: PlayUrlDTO) {
+        let trimmedAudioURL = play.audioUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasSeparateAudio = trimmedAudioURL?.isEmpty == false
+        let videoFileName = hasSeparateAudio
+            ? nativeDashVideoFileName
+            : Self.singleStreamFileName(for: play)
+        let audioFileName = hasSeparateAudio ? nativeDashAudioFileName : nil
+
+        metadata.qn = play.quality
+        metadata.audioQn = play.audioQuality
+        metadata.qnLabel = qualityLabel(for: play)
+        metadata.audioQnLabel = play.audioQualityLabel
+        metadata.videoFileName = videoFileName
+        metadata.audioFileName = audioFileName
+        metadata.indexFileName = indexFileName
+        metadata.storageMode = storageMode(audioFileName: audioFileName)
+        metadata.streamType = play.streamType
+        metadata.videoCodec = play.videoCodec
+        metadata.audioCodec = play.audioCodec
+        metadata.videoWidth = play.videoWidth
+        metadata.videoHeight = play.videoHeight
+        metadata.videoFrameRate = play.videoFrameRate
+        metadata.videoRange = play.videoRange
+    }
+
+    private func transfer(_ initial: PlayUrlDTO, request: OfflineDownloadRequest, metadata: OfflineDownloadMetadata,
+                          workDir: URL, directory: URL) async throws -> ([URL], PlayUrlDTO) {
+        let id = metadata.id
+        let videoFileName = metadata.videoFileName
+        let audioFileName = metadata.audioFileName
+        let hasSeparateAudio = audioFileName != nil
+        var play = initial
+        let downloader = OfflineMediaDownloader(automatic: request.cdn == MediaCDNService.auto.rawValue)
+        var files: [URL] = []
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            var inputs = [OfflineMediaDownloader.Input(name: videoFileName,
+                urls: ([play.url] + play.backupUrls).compactMap(URL.init(string:)),
+                encoding: "\(metadata.cid)/\(play.quality)/\(play.videoCodec)")]
+            if let audio = play.audioUrl, let audioFileName {
+                inputs.append(.init(name: audioFileName,
+                    urls: ([audio] + play.audioBackupUrls).compactMap(URL.init(string:)),
+                    encoding: "\(metadata.cid)/\(play.audioQuality)/\(play.audioCodec)"))
+            }
+            do {
+                files = try await downloader.download(inputs, directory: workDir, destination: directory) { [weak self] progress in
+                    await self?.applyDownloadProgress(id: id, progress: progress)
+                }
+                break
+            } catch {
+                try Task.checkCancellation()
+                guard attempt == 0, error is ProxyLoaderError || error is URLError else { throw error }
+                if let network = error as? URLError, [.notConnectedToInternet, .networkConnectionLost].contains(network.code) {
+                    updateMemoryOnly(id: id) {
+                        $0.downloadProgressNote = "等待网络恢复"
+                        $0.downloadSpeedBytesPerSecond = 0
+                    }
+                    try await MediaNetwork.shared.waitForConnection()
+                }
+                let refreshed = try await resolve(request)
+                guard refreshed.play.quality == play.quality, refreshed.play.audioQuality == play.audioQuality,
+                      refreshed.play.videoCodec == play.videoCodec, refreshed.play.audioCodec == play.audioCodec,
+                      (refreshed.play.audioUrl?.isEmpty == false) == hasSeparateAudio else {
+                    throw OfflineDownloadError.message("可用画质或编码已变化，请重新选择")
+                }
+                play = refreshed.play
+            }
+        }
+        try Task.checkCancellation()
+        guard files.count == (hasSeparateAudio ? 2 : 1) else { throw ProxyLoaderError.invalidRange }
+        return (files, play)
+    }
+
+    private func publish(_ files: [URL], play: PlayUrlDTO, metadata: inout OfflineDownloadMetadata, directory: URL) throws {
+        let videoFileName = metadata.videoFileName
+        let audioFileName = metadata.audioFileName
+        metadata.videoBytes = try files[0].resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
+        metadata.audioBytes = try files.dropFirst().first?.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
+        try replaceDownloadedFile(at: files[0], to: directory.appendingPathComponent(videoFileName))
+        if let audioFileName {
+            try replaceDownloadedFile(at: files[1], to: directory.appendingPathComponent(audioFileName))
+        }
+        let index = OfflineMediaIndex(
+            schemaVersion: 1,
+            storageMode: storageMode(audioFileName: audioFileName),
+            sourceType: metadata.sourceType,
+            aid: metadata.aid,
+            bvid: metadata.bvid,
+            cid: metadata.cid,
+            epID: metadata.epID,
+            seasonID: metadata.seasonID,
+            title: metadata.title,
+            author: metadata.author,
+            generatedAt: Date(),
+            play: play,
+            videoFileName: videoFileName,
+            audioFileName: audioFileName,
+            danmakuFileName: danmakuFileName
+        )
+        try writeIndex(index, to: directory)
+    }
+
+    private func pinSponsorAnnotations(for metadata: OfflineDownloadMetadata, directory: URL) {
+        if AppSettings.shared.sponsorBlockEnabled {
+            let key = SponsorVideoKey(bvid: metadata.bvid, cid: metadata.cid)
+            let server = AppSettings.shared.sponsorServer
+            let repository = SponsorBlockRepository.forServer(server)
+            // Community annotations are optional; their service must not
+            // hold up completion or turn a successful download into failure.
+            Task {
+                guard key.isValid else { return }
+                if let cached = await repository.cached(key), cached.isFresh(at: Date()) {
+                    guard AppSettings.shared.sponsorServer == server else { return }
+                    await repository.pin(cached, to: directory)
+                } else if let snapshot = try? await repository.refresh(key) {
+                    guard AppSettings.shared.sponsorServer == server else { return }
+                    await repository.pin(snapshot, to: directory)
+                }
+            }
         }
     }
 
