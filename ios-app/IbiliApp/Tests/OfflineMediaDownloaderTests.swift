@@ -32,6 +32,49 @@ final class OfflineMediaDownloaderTests: XCTestCase {
         XCTAssertTrue(RangeFixture.history.contains("audio:8192-16383"))
     }
 
+    func testOfflineDownloadSkipsBytesAlreadyReadByPlayback() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RangeFixture.self]
+        let loader = ProxyURLLoader(configuration: configuration)
+        let url = URL(string: "https://example.org/shared.m4s")!
+        RangeFixture.reset(version: "shared")
+        let resource = MediaResource(url: url, size: Int64(RangeFixture.body.count),
+                                     validator: "shared", head: RangeFixture.body.prefix(4096))
+        let data = try await loader.read(resource, urls: [url], range: 4096..<49152, retain: true, automatic: false)
+        XCTAssertEqual(data, RangeFixture.body[4096..<49152])
+        RangeFixture.reset(version: "shared")
+        let downloader = OfflineMediaDownloader(loader: loader, blockSize: 8192, automatic: false)
+        let input = OfflineMediaDownloader.Input(name: "video", urls: [url], encoding: "avc")
+        let files = try await downloader.download([input], directory: directory, destination: directory) { _ in }
+        XCTAssertEqual(try Data(contentsOf: files[0]), RangeFixture.body)
+        XCTAssertEqual(RangeFixture.history.sorted(), [
+            "shared.m4s:0-4095", "shared.m4s:49152-57343", "shared.m4s:57344-65535", "shared.m4s:65536-65542"
+        ])
+    }
+
+    func testProbeRejectsIgnoredRangeBeforeUsingBodyAndTruncatedReplies() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RangeFixture.self]
+        let loader = ProxyURLLoader(configuration: configuration)
+        RangeFixture.reset(version: "check")
+        let ignored = URL(string: "https://example.org/ignored")!
+        let short = URL(string: "https://example.org/short")!
+        let good = URL(string: "https://example.org/good")!
+        do {
+            _ = try await loader.fetch(url: ignored, range: 0...4095)
+            XCTFail("HTTP 200 accepted as a range")
+        } catch ProxyLoaderError.unsupportedRange {}
+        do {
+            _ = try await loader.fetch(url: short, range: 0...4095)
+            XCTFail("truncated range accepted")
+        } catch ProxyLoaderError.invalidRange {}
+        let probe = try await loader.raceProbe(urls: [ignored, short, good], range: 0...4095, automatic: false)
+        XCTAssertEqual(probe.winnerURL, good)
+        XCTAssertEqual(probe.data, RangeFixture.body.prefix(4096))
+    }
+
     func testExpiredURLKeepsPreviousBlocksForNextRun() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -83,10 +126,12 @@ private final class RangeFixture: URLProtocol {
             Self.requests.append(url.lastPathComponent + ":" + range)
             return (Self.version, Self.failLast && bounds[0] >= 65536)
         }
-        let response = HTTPURLResponse(url: url, statusCode: fail ? 403 : 206, httpVersion: "HTTP/1.1",
+        let status = fail ? 403 : (url.lastPathComponent == "ignored" ? 200 : 206)
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
             headerFields: ["Content-Range": "bytes \(range)/\(Self.body.count)", "ETag": version])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if !fail { client?.urlProtocol(self, didLoad: Self.body.subdata(in: bounds[0]..<(bounds[1] + 1))) }
+        let end = bounds[1] + (url.lastPathComponent == "short" ? 0 : 1)
+        if status == 206 { client?.urlProtocol(self, didLoad: Self.body.subdata(in: bounds[0]..<end)) }
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

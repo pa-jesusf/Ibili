@@ -22,6 +22,8 @@ xcrun swiftc -swift-version 5 -enable-testing -emit-library -emit-module -module
     "$SOURCES/Features/Home/PlayUrlPrefetcher.swift" \
     "$SOURCES/DesignSystem/ImageDiskCache.swift" "$SOURCES/DesignSystem/Lists/CollectionItemState.swift" \
     "$SOURCES/DesignSystem/ExtendedCoverBackdrop.swift" "$SOURCES/DesignSystem/Components/MediaCardLayout.swift" \
+    "$SOURCES/DesignSystem/Lists/FeedStableIdentity.swift" "$SOURCES/DesignSystem/Lists/StablePagedStore.swift" \
+    "$SOURCES/Features/VideoDetail/VideoDetailViewModel.swift" \
     "$SOURCES/Features/VideoDetail/VideoDetailRepository.swift" "$SOURCES/Features/Offline/OfflineLibraryIndex.swift" \
     "$SOURCES/Features/Live/LiveDanmakuParser.swift" "$SOURCES/Features/Live/LiveMessageBuffer.swift" \
     "$SOURCES/Features/Search/SearchViewModel.swift" "$SOURCES/Features/Search/SearchTypes.swift" \
@@ -29,6 +31,8 @@ xcrun swiftc -swift-version 5 -enable-testing -emit-library -emit-module -module
     "$SOURCES/Features/Search/SearchCategories.swift" "$SOURCES/Features/VideoDetail/VideoInteractionService.swift" \
     "$SOURCES/Features/Offline/OfflineMediaDownloader.swift" \
     "$SOURCES/Features/Player/Proxy/MediaTransfer.swift" "$SOURCES/Features/Player/Proxy/ProxyURLLoader.swift" \
+    "$SOURCES/Features/Player/Proxy/ISOBMFFParser.swift" "$SOURCES/Features/Player/Proxy/HLSPlaylistBuilder.swift" \
+    "$SOURCES/Features/Player/Proxy/LocalHLSProxy.swift" \
     "$SOURCES/Features/Player/Proxy/HLSProxyListener.swift" tools/performance-host/AppLog.swift \
     "$SOURCES/Features/Player/Runtime/PlayerSessionBehavior.swift" \
     "$SOURCES/Features/Player/Runtime/PlayerPictureInPictureState.swift" \
@@ -50,6 +54,8 @@ xcrun swiftc -swift-version 5 -emit-library -module-name PerformanceTests -I "$O
     ios-app/IbiliApp/Tests/PerformanceRequestTests.swift \
     ios-app/IbiliApp/Tests/OfflineMediaDownloaderTests.swift \
     ios-app/IbiliApp/Tests/MediaTransferTests.swift \
+    ios-app/IbiliApp/Tests/ISOBMFFParserTests.swift \
+    ios-app/IbiliApp/Tests/HLSPlaylistBuilderTests.swift \
     ios-app/IbiliApp/Tests/HLSProxyListenerTests.swift \
     ios-app/IbiliApp/Tests/ConcurrentPageRequestTests.swift \
     ios-app/IbiliApp/Tests/SearchViewModelTests.swift \

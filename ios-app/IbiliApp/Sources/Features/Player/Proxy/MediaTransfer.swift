@@ -98,7 +98,9 @@ struct MediaResource: Hashable, Codable, Sendable {
     let prefix: String
 
     init(url: URL, size: Int64, validator: String?, head: Data) {
-        path = url.path
+        // Without a validator, keep separate entries when
+        // URLs rotate. Never persist the query string in the checkpoint.
+        path = validator == nil ? Self.digest(Data(url.absoluteString.utf8)) : url.path
         self.size = size
         self.validator = validator
         prefix = Self.digest(head.prefix(4096))
@@ -186,7 +188,7 @@ actor MediaByteStore {
             }
             let key: Key
             let data: Data
-            if let cached = blocks.keys.first(where: { match($0) && now - blocks[$0]!.accessed <= history }) {
+            if let cached = blocks.keys.first(where: { now - blocks[$0]!.accessed <= history && match($0) }) {
                 blocks[cached]?.accessed = now
                 key = cached
                 data = blocks[cached]!.data

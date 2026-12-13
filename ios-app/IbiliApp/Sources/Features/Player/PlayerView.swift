@@ -407,6 +407,10 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             let targetQn = resolveTargetQn(preferredQn: preferredQn, qualities: qualities, fallback: initial.quality)
             let info: PlayUrlDTO
             if let selected = initial.selecting(targetQn) {
+                // The narrowed track carries only its own URLs.
+                if selected.quality != initial.quality {
+                    pageCache.storePlayURL(initial, variant: playURLCacheVariant())
+                }
                 info = selected
             } else {
                 info = try await fetchPlayUrl(for: item, qn: targetQn, audioQn: requestedAudioQn)
@@ -752,6 +756,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         settlingCompletion = true
         defer { settlingCompletion = false }
         isPlaybackCompleted = true
+        MediaNetwork.shared.waiting(sessionID, false)
+        waitStart = nil
         // Stop transport before restoring the default rate. A live rate write
         // here can synchronously re-enter KVO as an apparent native replay.
         player?.pause()
@@ -907,6 +913,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         // A failed quality/audio switch can leave an empty player item.
         // Explicit retry starts a fresh load instead of treating that empty
         // item as an in-flight source replacement owned by someone else.
+        rejectedEntries.removeAll()
         await reload(trigger: "user-retry")
     }
 

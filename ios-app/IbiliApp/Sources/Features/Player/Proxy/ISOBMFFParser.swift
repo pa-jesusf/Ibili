@@ -374,7 +374,7 @@ enum ISOBMFF {
         } else if rawSize == 0 {
             boxSize = UInt64(end - offset)
         }
-        guard boxSize >= UInt64(headerSize) else { return nil }
+        guard boxSize >= UInt64(headerSize), boxSize <= UInt64(end - offset) else { return nil }
         let boxEnd64 = UInt64(offset) + boxSize
         guard boxEnd64 <= UInt64(end) else { return nil }
         return (type, offset + headerSize, Int(boxEnd64))
@@ -411,6 +411,7 @@ enum ISOBMFF {
         }
         _ = try reader.readUInt32()                    // reference_id
         let timescale = try reader.readUInt32()
+        guard timescale > 0 else { throw ProbeError.malformedBox("invalid sidx timescale") }
 
         // earliest_pts and first_offset are 32-bit if version == 0, 64-bit otherwise.
         if version == 0 {
@@ -427,6 +428,9 @@ enum ISOBMFF {
         _ = try reader.readUInt16()                    // reserved
         let referenceCount = try reader.readUInt16()
 
+        guard firstOffsetRelative <= UInt64(Int64.max) - anchorAfterBox else {
+            throw ProbeError.malformedBox("invalid sidx offset")
+        }
         var cursor = anchorAfterBox + firstOffsetRelative
         var entries: [SegmentIndexEntry] = []
         entries.reserveCapacity(Int(referenceCount))
@@ -443,10 +447,13 @@ enum ISOBMFF {
             guard referenceType == 0 else {
                 throw ProbeError.malformedBox("unexpected hierarchical sidx reference")
             }
+            guard referencedSize > 0, cursor <= UInt64(Int64.max) - referencedSize else {
+                throw ProbeError.malformedBox("invalid sidx length")
+            }
             entries.append(SegmentIndexEntry(offset: cursor,
                                              length: referencedSize,
                                              durationTicks: durationTicks))
-            cursor &+= referencedSize
+            cursor += referencedSize
         }
         return SegmentIndex(timescale: timescale, entries: entries)
     }
@@ -492,6 +499,9 @@ private struct BoxReader {
             totalSize = UInt64(size32)
         }
         let body = UInt64(cursor)
+        guard totalSize >= body - start, totalSize <= UInt64(Int.max) - start else {
+            throw ISOBMFF.ProbeError.malformedBox("invalid box length")
+        }
         let end = start + totalSize
         return BoxHeader(type: type, startOffset: start, endOffset: end, bodyOffset: body)
     }

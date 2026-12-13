@@ -34,7 +34,7 @@ final class HLSPlaylistBuilderTests: XCTestCase {
         XCTAssertTrue(master.contains("#EXT-X-INDEPENDENT-SEGMENTS"))
         XCTAssertTrue(master.contains(#"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud""#))
         XCTAssertTrue(master.contains(#"URI="audio.m3u8""#))
-        XCTAssertTrue(master.contains(#"#EXT-X-STREAM-INF:BANDWIDTH=4500000,AUDIO="aud""#))
+        XCTAssertTrue(master.contains(#"#EXT-X-STREAM-INF:BANDWIDTH=4192000,AVERAGE-BANDWIDTH=4192000,AUDIO="aud""#))
         XCTAssertTrue(master.contains("\nvideo.m3u8\n"))
     }
 
@@ -104,8 +104,8 @@ final class HLSPlaylistBuilderTests: XCTestCase {
             videoCodec: "dvh1.08.07",
             audioCodec: "mp4a.40.2"
         )
-        XCTAssertTrue(master.contains(#"CODECS=\"hvc1.2.20000000.L153.90,mp4a.40.2\""#))
-        XCTAssertTrue(master.contains(#"SUPPLEMENTAL-CODECS=\"dvh1.08.09/db4h\""#))
+        XCTAssertTrue(master.contains(#"CODECS="hvc1.2.20000000.L153.90,mp4a.40.2""#))
+        XCTAssertTrue(master.contains(#"SUPPLEMENTAL-CODECS="dvh1.08.09/db4h""#))
         XCTAssertTrue(master.contains("VIDEO-RANGE=HLG"))
     }
 
@@ -138,18 +138,16 @@ final class HLSPlaylistBuilderTests: XCTestCase {
         )
         let media = HLSPlaylistBuilder.makeMedia(probe: probe, segmentPath: "v.seg")
 
-        XCTAssertTrue(media.contains(#"#EXT-X-MAP:URI="v.seg",BYTERANGE="1234@0""#))
+        XCTAssertTrue(media.contains(#"#EXT-X-MAP:URI="v.seg?range=0-1233""#))
         // Target duration must be ceil(max fragment) = ceil(5.5) = 6.
         XCTAssertTrue(media.contains("#EXT-X-TARGETDURATION:6"))
         XCTAssertTrue(media.contains("#EXTINF:4.000000,"))
-        XCTAssertTrue(media.contains("#EXT-X-BYTERANGE:50000@1234"))
+        XCTAssertTrue(media.contains("v.seg?range=1234-51233"))
         XCTAssertTrue(media.contains("#EXTINF:5.500000,"))
-        XCTAssertTrue(media.contains("#EXT-X-BYTERANGE:60000@51234"))
+        XCTAssertTrue(media.contains("v.seg?range=51234-111233"))
         XCTAssertTrue(media.hasSuffix("#EXT-X-ENDLIST\n"))
 
-        // Each fragment line should appear exactly twice in the output:
-        // once as the EXT-X-BYTERANGE marker and once as the media URI.
-        let occurrences = media.components(separatedBy: "\nv.seg\n").count - 1
-        XCTAssertEqual(occurrences, 2)
+        let segments = media.split(separator: "\n").filter { $0.hasPrefix("v.seg?range=") }
+        XCTAssertEqual(segments, ["v.seg?range=1234-51233", "v.seg?range=51234-111233"])
     }
 }

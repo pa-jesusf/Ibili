@@ -51,16 +51,34 @@ final class ISOBMFFParserTests: XCTestCase {
         XCTAssertEqual(probe.index.targetDurationSec, 6.0, accuracy: 0.001)
     }
 
-    func testParsesDolbyVisionSupplementalCodecAndRangeFromRealDiagnosticsInit() throws {
-        let fixtureURL = URL(fileURLWithPath: "/Users/lxy/Downloads/code/Ibili/ibili-diagnostics/hls-2026-05-02T08-27-31.803Z-C17913B3/video-init.mp4")
-        let data = try Data(contentsOf: fixtureURL)
-
+    func testParsesDolbyVisionSupplementalCodecAndRangeFromInit() throws {
+        // Minimal 4096x2160 HEVC sample entry, profile 8 level 9, HLG.
+        var entry = Data(count: 78)
+        entry.replaceSubrange(24..<28, with: [0x10, 0, 0x08, 0x70])
+        entry.append(makeBox(type: "hvcC", body: Data([1, 2, 0x20, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 153])))
+        entry.append(makeBox(type: "dvvC", body: Data([1, 0, 16, 72, 64])))
+        var sd = Data(count: 4)
+        sd.append(uint32: 1)
+        sd.append(makeBox(type: "hvc1", body: entry))
+        let minf = makeBox(type: "minf", body: makeBox(type: "stbl", body: makeBox(type: "stsd", body: sd)))
+        let handler = makeBox(type: "hdlr", body: Data(count: 8) + Data("vide".utf8))
+        let track = makeBox(type: "trak", body: makeBox(type: "mdia", body: handler + minf))
+        let data = makeBox(type: "moov", body: track)
         let metadata = try XCTUnwrap(ISOBMFF.parseInitVideoMetadata(data))
         XCTAssertEqual(metadata.width, 4096)
         XCTAssertEqual(metadata.height, 2160)
         XCTAssertEqual(metadata.videoRange, .hlg)
         XCTAssertEqual(metadata.codecString, "hvc1.2.20000000.L153.90")
         XCTAssertEqual(metadata.supplementalCodecString, "dvh1.08.09/db4h")
+    }
+
+    func testDamagedMediaFailsBeforeBuildingInvalidRanges() {
+        XCTAssertThrowsError(try ISOBMFF.probe(Data([0, 0, 0, 2]) + Data("ftyp".utf8)))
+        let prefix = makeBox(type: "ftyp", body: Data(count: 16)) + makeBox(type: "moov", body: Data(count: 24))
+        for (scale, size) in [(UInt32(0), UInt32(1)), (1000, 0)] {
+            let index = makeSidxPayload(timescale: scale, references: [(size: size, durationTicks: 1000)])
+            XCTAssertThrowsError(try ISOBMFF.probe(prefix + makeBox(type: "sidx", body: index)))
+        }
     }
 
     func testThrowsWhenSidxBoxMissing() {

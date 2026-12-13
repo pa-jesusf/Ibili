@@ -1,6 +1,5 @@
 import Foundation
 import Network
-import UIKit
 import os
 import Darwin
 
@@ -82,6 +81,7 @@ final class LocalHLSProxy: @unchecked Sendable {
         let resource: MediaResource
         let automatic: Bool
         let initial: Range<Int64>?
+        let mediaStart: Int64
         let warm = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
         init(urls: [URL], bytes: Int64?, head: Data?, validator: String?,
@@ -89,6 +89,7 @@ final class LocalHLSProxy: @unchecked Sendable {
             self.urls = urls
             self.automatic = source.automatic
             resource = MediaResource(url: urls[0], size: bytes ?? 0, validator: validator, head: head ?? Data())
+            mediaStart = Int64(plan.entries.first?.offset ?? 0)
             var remaining = source.startSeconds * Double(scale)
             let entry = plan.entries.first { entry in
                 remaining -= Double(entry.durationTicks)
@@ -104,8 +105,8 @@ final class LocalHLSProxy: @unchecked Sendable {
                     guard let self else { return }
                     if let head { await MediaByteStore.shared.seed(resource, data: head) }
                     guard let initial, !Task.isCancelled, MediaNetwork.shared.mode != .constrained else { return }
-                    let bound: Int64 = MediaNetwork.shared.mode == .wifi ? 1_048_576 : 262_144
-                    _ = try? await read(initial.lowerBound..<min(initial.upperBound, initial.lowerBound + bound))
+                    let length = min(initial.upperBound - initial.lowerBound, 262_144)
+                    _ = try? await read(initial.lowerBound..<(initial.lowerBound + length))
                 }
             }
         }
@@ -259,11 +260,12 @@ final class LocalHLSProxy: @unchecked Sendable {
         }
         try Task.checkCancellation()
         let runtime = RuntimeSource(source: source)
-        let port = state.withLock { s -> UInt16 in
+        let port = readyPort
+        let replaced = state.withLock { s -> RuntimeSource? in
             s.port = readyPort
-            s.sources[token] = runtime
-            return readyPort
+            return s.sources.updateValue(runtime, forKey: token)
         }
+        replaced?.close()
         let playbackHost = Self.playbackHost(for: source)
         runtime.video.start(head: source.videoHeadCache)
         runtime.audio?.start(head: source.audioHeadCache)
@@ -704,12 +706,39 @@ final class LocalHLSProxy: @unchecked Sendable {
 
     // MARK: - Connection handling
 
-    private func handleConnection(_ conn: NWConnection) {
-        conn.start(queue: queue)
-        receiveRequest(conn: conn, accumulated: Data())
+    private final class ConnectionTransfer: @unchecked Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: (closed: false, task: Optional<Task<Void, Never>>.none))
+
+        func bind(_ task: Task<Void, Never>?) {
+            let closed = state.withLock { value in
+                if !value.closed { value.task = task }
+                return value.closed
+            }
+            if closed { task?.cancel() }
+        }
+
+        func close() {
+            let task = state.withLock { value in
+                defer { value = (true, nil) }
+                return value.task
+            }
+            task?.cancel()
+        }
     }
 
-    private func receiveRequest(conn: NWConnection, accumulated: Data) {
+    private func handleConnection(_ conn: NWConnection) {
+        let transfer = ConnectionTransfer()
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .failed, .cancelled: transfer.close()
+            default: break
+            }
+        }
+        conn.start(queue: queue)
+        receiveRequest(conn: conn, transfer: transfer, accumulated: Data())
+    }
+
+    private func receiveRequest(conn: NWConnection, transfer: ConnectionTransfer, accumulated: Data) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if let error {
@@ -725,17 +754,17 @@ final class LocalHLSProxy: @unchecked Sendable {
                     return
                 }
                 Task { [weak self] in
-                    await self?.dispatch(request: request, conn: conn)
+                    await self?.dispatch(request: request, conn: conn, connection: transfer)
                 }
             } else if isComplete {
                 conn.cancel()
             } else {
-                self.receiveRequest(conn: conn, accumulated: buf)
+                self.receiveRequest(conn: conn, transfer: transfer, accumulated: buf)
             }
         }
     }
 
-    private func dispatch(request: HTTPRequestHead, conn: NWConnection) async {
+    private func dispatch(request: HTTPRequestHead, conn: NWConnection, connection: ConnectionTransfer) async {
         let path = request.path
         let parts = path.split(separator: "/").map(String.init)
 
@@ -770,15 +799,10 @@ final class LocalHLSProxy: @unchecked Sendable {
             let id = UUID()
             let transfer = Task { await serveSegment(track, request: request, conn: conn) }
             source.attach(id, task: transfer)
-            conn.stateUpdateHandler = { state in
-                switch state {
-                case .failed, .cancelled: transfer.cancel()
-                default: break
-                }
-            }
+            connection.bind(transfer)
             await transfer.value
+            connection.bind(nil)
             source.detach(id)
-            conn.stateUpdateHandler = nil
         default:
             respondError(conn: conn, status: 404, body: "Not Found")
         }
@@ -797,37 +821,57 @@ final class LocalHLSProxy: @unchecked Sendable {
     // MARK: - Segment route (with CDN failover)
 
     private func serveSegment(_ track: Track, request: HTTPRequestHead, conn: NWConnection) async {
-        guard let range = request.range, range.upperBound < UInt64(track.resource.size) else {
+        guard let slice = request.segmentSlice(size: UInt64(track.resource.size)) else {
             respondError(conn: conn, status: 416, body: "Range required")
             return
         }
-        let lower = Int64(range.lowerBound)
-        let end = Int64(range.upperBound) + 1
-        if let initial = track.initial, lower >= initial.upperBound { track.cancelWarmup() }
+        let lower = Int64(slice.absolute.lowerBound)
+        let end = Int64(slice.absolute.upperBound) + 1
+        if let initial = track.initial, lower >= track.mediaStart, !initial.overlaps(lower..<end) {
+            track.cancelWarmup()
+        }
         if !track.urls[0].isFileURL { MediaNetwork.shared.playbackDemand() }
-        let partial = request.rangeWasProvidedByHeader
+        let partial = slice.contentRange != nil
         var header = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
         header += "Content-Type: video/mp4\r\nContent-Length: \(end - lower)\r\nAccept-Ranges: bytes\r\n"
-        if partial { header += "Content-Range: bytes \(lower)-\(end - 1)/\(track.resource.size)\r\n" }
+        if let contentRange = slice.contentRange { header += "Content-Range: \(contentRange)\r\n" }
         header += "Connection: close\r\n\r\n"
         var sentHeader = false
         do {
-            // Pipeline two bounded chunks in order. Await socket backpressure
-            // before reading further, so a scrub does not fetch an entire GOP.
-            let step: Int64 = 1_048_576
-            var cursor = lower
-            var data = try await track.read(cursor..<min(cursor + step, end))
-            while cursor < end {
-                try Task.checkCancellation()
-                cursor += Int64(data.count)
-                let next = cursor..<min(end, cursor + step)
-                async let more = next.isEmpty ? Data() : try track.read(next)
-                if !sentHeader {
-                    sentHeader = true
-                    try await send(Data(header.utf8), to: conn)
+            // Send a small first piece promptly after a seek. Bound requests
+            // and buffered replies together, preserving byte order on slow sockets.
+            let local = track.urls[0].isFileURL
+            let mode = MediaNetwork.shared.mode
+            let width = !local && mode == .wifi ? 2 : 1
+            let step: Int64 = mode == .constrained && !local ? 262_144 : 1_048_576
+            try await withThrowingTaskGroup(of: (Int64, Data).self) { group in
+                var cursor = lower, scheduled = lower
+                var ready = [Int64: Data]()
+                var inFlight = 0
+                while cursor < end {
+                    try Task.checkCancellation()
+                    while scheduled < end, inFlight + ready.count < width {
+                        let length = scheduled == lower && !local ? 262_144 : step
+                        let range = scheduled..<(scheduled + min(length, end - scheduled))
+                        group.addTask { (range.lowerBound, try await track.read(range)) }
+                        scheduled = range.upperBound
+                        inFlight += 1
+                    }
+                    guard let (offset, data) = try await group.next(), !data.isEmpty else {
+                        throw ProxyLoaderError.invalidRange
+                    }
+                    inFlight -= 1
+                    ready[offset] = data
+                    while let piece = ready.removeValue(forKey: cursor) {
+                        try Task.checkCancellation()
+                        if !sentHeader {
+                            sentHeader = true
+                            try await send(Data(header.utf8), to: conn)
+                        }
+                        try await send(piece, to: conn)
+                        cursor += Int64(piece.count)
+                    }
                 }
-                try await send(data, to: conn)
-                data = try await more
             }
             conn.cancel()
         } catch {
@@ -905,8 +949,24 @@ private extension String {
 private struct HTTPRequestHead {
     let method: String
     let path: String
-    let range: ClosedRange<UInt64>?
-    let rangeWasProvidedByHeader: Bool
+    let virtualRange: ClosedRange<UInt64>?
+    let rangeHeader: String?
+
+    /// A Range retry is relative to the virtual segment in the URL.
+    func segmentSlice(size: UInt64) -> (absolute: ClosedRange<UInt64>, contentRange: String?)? {
+        guard size > 0 else { return nil }
+        let resource = virtualRange ?? (0...(size - 1))
+        guard resource.upperBound < size else { return nil }
+        guard let header = rangeHeader else { return virtualRange.map { ($0, nil) } }
+        guard header.lowercased().hasPrefix("bytes=") else { return nil }
+        let bounds = header.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+        let length = resource.upperBound - resource.lowerBound + 1
+        guard bounds.count == 2, let start = UInt64(bounds[0]), start < length,
+              let requestedEnd = bounds[1].isEmpty ? length - 1 : UInt64(bounds[1]), requestedEnd >= start else { return nil }
+        let end = min(requestedEnd, length - 1)
+        let absolute = (resource.lowerBound + start)...(resource.lowerBound + end)
+        return (absolute, "bytes \(start)-\(end)/\(length)")
+    }
 
     static func parse(_ data: Data) -> HTTPRequestHead? {
         guard let text = String(data: data, encoding: .utf8) else { return nil }
@@ -931,16 +991,9 @@ private struct HTTPRequestHead {
                 rangeHeader = value
             }
         }
-        let headerRange = parseRangeHeader(rangeHeader)
-        return HTTPRequestHead(method: method,
-                               path: path,
-                               range: headerRange ?? parseRangeToken(queryRange),
-                               rangeWasProvidedByHeader: headerRange != nil)
-    }
-
-    private static func parseRangeHeader(_ header: String?) -> ClosedRange<UInt64>? {
-        guard let header, header.hasPrefix("bytes=") else { return nil }
-        return parseRangeToken(String(header.dropFirst("bytes=".count)))
+        let virtualRange = parseRangeToken(queryRange)
+        guard queryRange == nil || virtualRange != nil else { return nil }
+        return HTTPRequestHead(method: method, path: path, virtualRange: virtualRange, rangeHeader: rangeHeader)
     }
 
     private static func parseRangeToken(_ token: String?) -> ClosedRange<UInt64>? {

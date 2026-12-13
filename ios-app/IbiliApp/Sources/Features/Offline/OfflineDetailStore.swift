@@ -30,11 +30,16 @@ enum OfflineDetailStore {
         async let face: Void = image(snapshot.face, at: directory.appendingPathComponent("avatar.image"))
         if !subtitles.isEmpty {
             var tracks: [String: SubtitleTrackDTO] = [:]
+            // Bound optional work even if many subtitle languages are advertised.
+            let deadline = ProcessInfo.processInfo.systemUptime + 12
             for track in subtitles {
-                for raw in [track.subtitleUrl, track.subtitleUrlV2] where !raw.isEmpty {
+                var tried = Set<String>()
+                for raw in [track.subtitleUrl, track.subtitleUrlV2] where !raw.isEmpty && tried.insert(raw).inserted {
                     guard !Task.isCancelled else { return nil }
-                    if let value = try? await CoreClient.shared.subtitleTrack(from: raw, timeout: 8), !value.items.isEmpty {
-                        tracks[track.id] = value
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    guard remaining > 0 else { break }
+                    if let value = try? await CoreClient.shared.subtitleTrack(from: raw, timeout: min(8, remaining)), !value.items.isEmpty {
+                        tracks[track.lan] = value
                         break
                     }
                 }
@@ -50,7 +55,7 @@ enum OfflineDetailStore {
     static func subtitle(_ track: VideoSubtitleDTO, directory: URL) async -> SubtitleTrackDTO? {
         try? await BlockingWorkQueue.files.run {
             let data = try Data(contentsOf: directory.appendingPathComponent("subtitles.json"))
-            return try JSONDecoder().decode([String: SubtitleTrackDTO].self, from: data)[track.id]
+            return try JSONDecoder().decode([String: SubtitleTrackDTO].self, from: data)[track.lan]
         }
     }
 

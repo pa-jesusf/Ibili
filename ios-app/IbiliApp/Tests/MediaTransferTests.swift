@@ -5,6 +5,28 @@ import XCTest
 final class MediaTransferTests: XCTestCase {
     private let url = URL(string: "https://example.org/video.m4s")!
 
+    func testSelectingAnotherQualityRetainsAudioAndUsesTheMatchingIndexHint() throws {
+        let json = """
+        {"url":"https://example.org/120","audio_url":"https://example.org/audio",
+         "format":"dash","stream_type":"dash","quality":120,"duration_ms":10000,
+         "video_head":5000,"audio_head":6000,"audio_quality":30280,
+         "variants":[{"quality":80,"urls":["https://example.org/80","https://backup.org/80"],
+                      "codec":"avc1.640032","width":1920,"height":1080,"head":7000}]}
+        """
+        let original = try JSONDecoder().decode(PlayUrlDTO.self, from: Data(json.utf8))
+        let alternate = try XCTUnwrap(original.selecting(80))
+        XCTAssertEqual(alternate.audioUrl, original.audioUrl)
+        XCTAssertEqual(alternate.audioQuality, 30280)
+        XCTAssertEqual(alternate.audioHead, 6000)
+        XCTAssertEqual(alternate.videoHead, 7000)
+        XCTAssertEqual(alternate.videoWidth, 1920)
+        XCTAssertEqual(alternate.url, "https://example.org/80")
+        XCTAssertEqual(alternate.backupUrls, ["https://backup.org/80"])
+        XCTAssertNil(original.selecting(64))
+        let archive = try JSONEncoder().encode(original)
+        XCTAssertFalse(String(decoding: archive, as: UTF8.self).contains("variants"))
+    }
+
     func testOnlyExactOrEOFClampedRangesAreAccepted() throws {
         func parse(_ status: Int, _ value: String) throws -> Int64 {
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
@@ -52,6 +74,44 @@ final class MediaTransferTests: XCTestCase {
         try Data([0, 0, 7, 2, 3]).write(to: file)
         let new = try await store.read(resource, range: 2..<5, retain: true) { _ in Data([8, 8, 8]) }
         XCTAssertEqual(new, Data([8, 8, 8]))
+    }
+
+    func testChangedURLNeedsMatchingValidatorForCacheReuse() {
+        let second = URL(string: "https://other.example/video.m4s?changed=1")!
+        func key(_ url: URL, _ version: String?) -> MediaResource {
+            MediaResource(url: url, size: 5, validator: version, head: Data([1, 2]))
+        }
+        XCTAssertNotEqual(key(url, nil), key(second, nil))
+        XCTAssertNotEqual(key(url, "old"), key(second, "new"))
+        XCTAssertEqual(key(url, "same"), key(second, "same"))
+    }
+
+    func testCancellingOneReaderLeavesTheOtherRunning() async throws {
+        let store = MediaByteStore()
+        let resource = MediaResource(url: url, size: 100, validator: "shared", head: Data())
+        let started = expectation(description: "download started")
+        let download = Task {
+            try await store.read(resource, range: 0..<100, retain: false) { range in
+                started.fulfill()
+                try await Task.sleep(for: .milliseconds(100))
+                return Data(range.map(UInt8.init))
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        let playback = Task {
+            try await store.read(resource, range: 1..<60, retain: true) { _ in
+                XCTFail("duplicate request")
+                throw URLError(.badURL)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(15))
+        playback.cancel()
+        do {
+            _ = try await playback.value
+            XCTFail("cancelled read unexpectedly completed")
+        } catch is CancellationError {}
+        let bytes = try await download.value
+        XCTAssertEqual(bytes, Data(0..<100))
     }
 
     func testOverlappingInflightReadSharesBytes() async throws {

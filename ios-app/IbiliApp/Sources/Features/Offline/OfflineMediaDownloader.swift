@@ -147,13 +147,17 @@ struct OfflineMediaDownloader {
         }
         // Interleave the first audio and video blocks, including small files.
         todo.sort { ($0.range.lowerBound, $0.track) < ($1.range.lowerBound, $1.track) }
-        var limit = min(3, MediaNetwork.shared.downloadLimit)
+        // Keep the desired width separate from transient playback pressure.
+        var limit = 3
         var lastBytes = completed
         var lastTime = ProcessInfo.processInfo.systemUptime
         var priorSpeed: Double = 0
+        var sampleTime = lastTime
+        var sampleBytes = completed
+        var baseline: Double = 0
         var next = 0
         var active = 0
-        await progress(Progress(bytes: completed, total: total, speed: 0, concurrency: limit))
+        await progress(Progress(bytes: completed, total: total, speed: 0, concurrency: min(limit, MediaNetwork.shared.downloadLimit)))
         try await withThrowingTaskGroup(of: Piece.self) { group in
             while next < todo.count || active > 0 {
                 try Task.checkCancellation()
@@ -176,13 +180,19 @@ struct OfflineMediaDownloader {
                 completed += Int64(block.range.count)
                 let now = ProcessInfo.processInfo.systemUptime
                 let elapsed = now - lastTime
-                if piece.retried { limit = max(1, limit / 2) }
+                // Measure throughput independently of UI progress. A fast
+                // link can complete many pieces in one sampling interval.
+                if piece.retried || now - sampleTime >= 1 {
+                    let rate = Double(completed - sampleBytes) / max(now - sampleTime, 0.001)
+                    if piece.retried { limit = max(1, limit / 2) }
+                    else if rate > baseline * 1.1, limit < MediaNetwork.shared.downloadLimit { limit += 1 }
+                    else if rate < baseline * 0.85 { limit = max(limit - 1, 1) }
+                    baseline = piece.retried ? 0 : rate
+                    sampleTime = now
+                    sampleBytes = completed
+                }
                 if elapsed >= 0.4 || completed == total {
                     let speed = Double(completed - lastBytes) / max(elapsed, 0.001)
-                    if !piece.retried && elapsed >= 0.8 {
-                        if speed > priorSpeed * 1.1 { limit = min(limit + 1, MediaNetwork.shared.downloadLimit) }
-                        else if speed < priorSpeed * 0.85 { limit = max(limit - 1, 1) }
-                    }
                     priorSpeed = priorSpeed == 0 ? speed : priorSpeed * 0.5 + speed * 0.5
                     await progress(Progress(bytes: completed, total: total, speed: priorSpeed, concurrency: maximum))
                     lastBytes = completed

@@ -383,7 +383,7 @@ final class OfflineDownloadService: ObservableObject {
             let danmakuMetadata = metadata
             async let danmakuResult: Void = saveDanmaku(metadata: danmakuMetadata, directory: directory)
             let id = metadata.id
-            let downloader = OfflineMediaDownloader(automatic: request.cdn == "auto")
+            let downloader = OfflineMediaDownloader(automatic: request.cdn == MediaCDNService.auto.rawValue)
             var files: [URL] = []
             for attempt in 0...1 {
                 try Task.checkCancellation()

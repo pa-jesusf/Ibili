@@ -17,6 +17,15 @@ final class VideoDetailViewModel: ObservableObject {
     @Published private(set) var loadingRelated = false
     private var relatedLoaded = false
     private var offline = false
+    private let loadRelated: (Int64, String) async throws -> [RelatedVideoItemDTO]
+
+    init(loadRelated: @escaping (Int64, String) async throws -> [RelatedVideoItemDTO] = { aid, bvid in
+        try await CoreClient.shared.perform(priority: .utility) {
+            try $0.videoRelated(aid: aid, bvid: bvid)
+        }
+    }) {
+        self.loadRelated = loadRelated
+    }
 
     func prepareOffline(_ item: FeedItemDTO) {
         detailGeneration &+= 1
@@ -54,9 +63,7 @@ final class VideoDetailViewModel: ObservableObject {
         relatedError = nil
         defer { if relatedStore.accepts(generation: generation) { loadingRelated = false } }
         do {
-            let page = try await CoreClient.shared.perform(priority: .utility) {
-                try $0.videoRelated(aid: target, bvid: bv)
-            }
+            let page = try await loadRelated(target, bv)
             guard relatedStore.accepts(generation: generation), !Task.isCancelled else { return }
             _ = relatedStore.replace(with: page.filter { $0.aid > 0 && $0.aid != target }, generation: generation)
             related = relatedStore.items

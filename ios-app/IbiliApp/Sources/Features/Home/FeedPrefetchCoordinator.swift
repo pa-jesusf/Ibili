@@ -46,7 +46,8 @@ final class FeedPrefetchCoordinator: ObservableObject {
     /// has explicitly committed to this card. Reclaims ~100–150 ms vs
     /// waiting for `.task` on the player screen to fire the playurl.
     func touchDown(_ item: FeedItemDTO) {
-        guard !OfflineDownloadService.shared.hasCachedMedia(item) else { return }
+        guard !OfflineDownloadService.shared.isIndexLoading,
+              !OfflineDownloadService.shared.hasCachedMedia(item) else { return }
         PlayUrlPrefetcher.shared.prefetch(item: item,
                                           qn: max(preferredQn, 120),
                                           audioQn: preferredAudioQn,
@@ -67,7 +68,10 @@ final class FeedPrefetchCoordinator: ObservableObject {
         guard !visibleItems.isEmpty else { return }
         let visible = Set(visibleItems.map(\.aid))
         let top = visibleItems.prefix(prefetchDepth)
-        guard !OfflineDownloadService.shared.isIndexLoading, MediaNetwork.shared.mode != .constrained else { return }
+        guard !OfflineDownloadService.shared.isIndexLoading, MediaNetwork.shared.mode != .constrained else {
+            PlayUrlPrefetcher.shared.retain(visibleKeys: [])
+            return
+        }
         for item in top where !OfflineDownloadService.shared.hasCachedMedia(item) {
             PlayUrlPrefetcher.shared.prefetch(item: item,
                                               qn: max(preferredQn, 120),

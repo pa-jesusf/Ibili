@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Minimal Range-aware HTTP fetcher that:
 /// * always injects Bilibili's required UA + Referer
@@ -64,7 +65,8 @@ final class ProxyURLLoader: @unchecked Sendable {
                 try await withCheckedThrowingContinuation { continuation in
                     receiver.start(task, continuation: continuation)
                 }
-            } onCancel: { task.cancel() }
+            } onCancel: { receiver.cancel(task) }
+            try Task.checkCancellation()
             MediaNetwork.shared.record(url, elapsed: ProcessInfo.processInfo.systemUptime - start, bytes: result.data.count)
             return result
         } catch {
@@ -119,7 +121,9 @@ final class ProxyURLLoader: @unchecked Sendable {
         defer { try? handle.close() }
         try handle.seek(toOffset: lower)
         let length = Int(upper - lower + 1)
-        let data = try handle.read(upToCount: length) ?? Data()
+        guard let data = try handle.read(upToCount: length), data.count == length else {
+            throw ProxyLoaderError.invalidRange
+        }
         return RangeResponse(data: data, totalBytes: fileSize, statusCode: range == nil ? 200 : 206)
     }
 
@@ -226,12 +230,29 @@ private final class RangeReceiver: NSObject, URLSessionDataDelegate, @unchecked 
     private var error: Error?
     private var expected = 0
     private var completion: CheckedContinuation<ProxyURLLoader.RangeResponse, Error>?
+    private enum State { case pending, running, cancelled }
+    private let state = OSAllocatedUnfairLock(initialState: State.pending)
 
     init(range: ClosedRange<UInt64>) { self.range = range }
 
     func start(_ task: URLSessionDataTask, continuation: CheckedContinuation<ProxyURLLoader.RangeResponse, Error>) {
-        completion = continuation
-        task.resume()
+        // A cancelled suspended URLSessionTask can deliver its completion
+        // before the continuation exists. Only start or cancel after installing it.
+        let cancelled = state.withLock { state in
+            completion = continuation
+            if state == .cancelled { return true }
+            state = .running
+            return false
+        }
+        if cancelled { task.cancel() } else { task.resume() }
+    }
+
+    func cancel(_ task: URLSessionDataTask) {
+        let running = state.withLock { state in
+            defer { state = .cancelled }
+            return state == .running
+        }
+        if running { task.cancel() }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,

@@ -169,6 +169,34 @@ final class VideoDetailRepositoryTests: XCTestCase {
         let json = #"{"aid":1,"bvid":"BV1fk4y1E7r3","cid":10,"title":"\#(title)","cover":"","desc":"","desc_v2":[],"duration_sec":10,"pubdate":0,"ctime":0,"videos":1,"stat":{"view":0,"danmaku":0,"reply":0,"favorite":0,"coin":0,"share":0,"like":0},"owner":{"mid":1,"name":"","face":""},"pages":[],"tags":[],"honor":[],"redirect_url":""}"#
         return try JSONDecoder().decode(VideoViewDTO.self, from: Data(json.utf8))
     }
+    func testOfflineIntroDoesNotRequestRelatedUntilSelectedAndRetryIsExplicit() async throws {
+        var calls = 0
+        let model = VideoDetailViewModel { aid, _ in
+            XCTAssertEqual(aid, 1)
+            calls += 1
+            if calls == 1 { throw URLError(.notConnectedToInternet) }
+            return []
+        }
+        let item = FeedItemDTO(aid: 1, bvid: "BV1fk4y1E7r3", cid: 10, title: "", cover: "",
+                               author: "", durationSec: 0, play: 0, danmaku: 0)
+        model.prepareOffline(item)
+        model.showSnapshot(try view("cached"))
+        XCTAssertEqual(model.view?.title, "cached")
+        await model.loadMoreRelated()
+        XCTAssertEqual(calls, 0)
+        await model.loadRelatedIfNeeded()
+        XCTAssertNotNil(model.relatedError)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(model.view?.title, "cached")
+        await model.loadRelatedIfNeeded()
+        XCTAssertNil(model.relatedError)
+        await model.loadRelatedIfNeeded()
+        XCTAssertEqual(calls, 2)
+        model.prepareOffline(item)
+        XCTAssertNil(model.view)
+        XCTAssertEqual(calls, 2)
+    }
+
     func testOfflineDetailRoundTripResolvesOnlyMatchingVideoAndPage() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
