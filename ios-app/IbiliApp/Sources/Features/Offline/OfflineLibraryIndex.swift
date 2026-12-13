@@ -82,6 +82,27 @@ struct OfflineDanmakuArchive: Codable {
     let items: [DanmakuItemDTO]
 }
 
+extension OfflineDownloadMetadata {
+    var feedItem: FeedItemDTO {
+        var item = FeedItemDTO(
+            aid: aid,
+            bvid: bvid,
+            cid: cid,
+            title: title,
+            cover: cover,
+            author: author,
+            durationSec: durationSec,
+            play: 0,
+            danmaku: 0,
+            epID: epID,
+            seasonID: seasonID,
+            isPGC: sourceType == "pgc"
+        )
+        item.offlineEntryID = id
+        return item
+    }
+}
+
 struct OfflineMediaIndex: Codable {
     let schemaVersion: Int
     let storageMode: String
