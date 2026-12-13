@@ -317,7 +317,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         let isPartSwitch = PlayerResumePolicy.isPartSwitch(from: previousItem, to: item)
         // Flush the outgoing playhead before publishing the next media identity.
         stopHeartbeat()
-        aid = item.aid; cid = item.cid
+        aid = item.aid
+        cid = item.cid
         bvid = item.bvid
         lastLoadedItem = item
         offlineRoute = offlineOnly
@@ -328,45 +329,14 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         playbackCacheVariant = cacheVariant
         autoReloadAttempts = 0
         if !isSameVideo {
-            rejectedEntries.removeAll()
-            activeEntryID = nil
-            localDirectory = nil
-            blockedQns.removeAll()
-            playbackCodecPreference = "auto"
-            currentVideoCodec = ""
-            isCurrentSourceOffline = false
-            didAttemptAVCRecovery = false
-            pageCache.clearMediaData()
-            // Switching to a different video/part inside the same
-            // route should always auto-play the replacement source.
-            // Do this before we tear the old player down so the audio
-            // session stays claimed across the hand-off and stale
-            // `.paused` callbacks from the outgoing player cannot
-            // permanently flip the new source into a non-playing
-            // intent.
-            handle(.prepareAutoplayForMediaReplacement)
-            PlayerAudioSessionCoordinator.shared.setSessionNeeded(shouldHoldAudioSession, by: self)
-            // Replacing the media inside the same player route (分 P /
-            // 合集切换 uses `replaceCurrent`) must tear the outgoing
-            // source down immediately. Otherwise the old AVPlayerItem
-            // keeps its audio/render pipeline alive while we fetch and
-            // prepare the next source, producing overlapping audio.
-            // Keep the logical playback intent as `.play` so the audio
-            // session stays claimed throughout the hand-off.
-            resetCurrentPlaybackForMediaSwitch()
-            interactiveVideo.reset()
-            activeInteractiveInfo = nil
-            isInteractiveVideo = false
-            pendingResumeMs = item.resumePositionMs.map { max(0, $0) }
-            pendingResumeIsLocal = false
-            if isPartSwitch, pendingResumeMs == nil {
-                pendingResumeMs = 0
-            }
-            currentVideoSizeHint = videoSizeHint(from: item.dimension)
+            resetMedia(for: item, isPartSwitch: isPartSwitch)
         }
         isPlaybackCompleted = false
         currentAudioQn = requestedAudioQn
-        isLoading = true; errorText = nil; isVideoReady = false; isPausedForDetailCollapse = false
+        isLoading = true
+        errorText = nil
+        isVideoReady = false
+        isPausedForDetailCollapse = false
         availableSubtitles = []
         viewPoints = []
         itemStatusObservation = nil
@@ -378,114 +348,14 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             "cdn": cdnSelection,
             "offlineOnly": String(offlineOnly),
         ])
+        let context = LoadContext(item: item, generation: generation, startedAt: startedAt,
+                                  previous: previousItem, isSameVideo: isSameVideo,
+                                  preferredQn: preferredQn, audioQn: requestedAudioQn)
         do {
-            while let offline = await OfflineDownloadService.shared.playbackSource(
-                for: item, preferredQn: preferredQn, audioQn: requestedAudioQn,
-                excluding: rejectedEntries, exactEntry: offlineOnly
-            ) {
-                guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
-                do {
-                    activeEntryID = offline.metadata.id
-                    localDirectory = offline.directory
-                    if pendingResumeMs == nil {
-                        pendingResumeMs = (UserDefaults.standard.object(forKey: progressKey) as? NSNumber)?.int64Value
-                    }
-                    try await loadOfflineSource(offline, item: item, generation: generation, startedAt: startedAt)
-                    if isCurrentLoad(generation, aid: item.aid, cid: item.cid) { isLoading = false }
-                    return
-                } catch {
-                    guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
-                    rejectLocalSource()
-                    AppLog.warning("player", "本地媒体无法解析，尝试其他可用版本")
-                }
-            }
-            guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
+            if try await loadCachedVersion(context, exactEntry: offlineOnly) { return }
+            guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
             if offlineOnly { throw OfflineDownloadError.message("离线文件不可用或已损坏") }
-
-            let discoveryQnTarget = max(preferredQn, discoveryQn)
-            let initial = try await fetchPlayUrl(for: item, qn: discoveryQnTarget, audioQn: requestedAudioQn)
-            guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
-            let qualities = normalizedQualities(from: initial)
-            let targetQn = resolveTargetQn(preferredQn: preferredQn, qualities: qualities, fallback: initial.quality)
-            let info: PlayUrlDTO
-            if let selected = initial.selecting(targetQn) {
-                // The narrowed track carries only its own URLs.
-                if selected.quality != initial.quality {
-                    pageCache.storePlayURL(initial, variant: playURLCacheVariant())
-                }
-                info = selected
-            } else {
-                info = try await fetchPlayUrl(for: item, qn: targetQn, audioQn: requestedAudioQn)
-            }
-            guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
-            let finalQualities = normalizedQualities(from: info).isEmpty ? qualities : normalizedQualities(from: info)
-            self.availableQualities = finalQualities
-            rememberPlayURL(info)
-            self.availableAudioQualities = normalizedAudioQualities(from: info)
-            self.currentAudioQn = info.audioQuality
-            // Capture server-recorded resume position. Treated as a
-            // single-shot — `observeItemStatus` consumes it on the
-            // first `.readyToPlay`, then clears the field so future
-            // quality switches don't re-seek backward.
-            //
-            // `lastPlayTimeMs` is aid-level: the server reports the most
-            // recent position across ALL parts, with `lastPlayCid`
-            // identifying which part it belongs to. Only honor it when
-            // it belongs to the part we are loading, otherwise switching
-            // 分P would inherit another part's progress.
-            if !isSameVideo {
-                self.pendingResumeMs = PlayerResumePolicy.initialResumeMilliseconds(
-                    previous: previousItem,
-                    next: item,
-                    explicitMilliseconds: item.resumePositionMs,
-                    serverMilliseconds: info.lastPlayTimeMs,
-                    serverCid: info.lastPlayCid
-                )
-            }
-
-            let prep = try await prepareMedia(info, start: nil)
-            guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else {
-                prep.release()
-                AppLog.debug("player", "丢弃过期播放器加载结果", metadata: [
-                    "aid": String(item.aid),
-                    "cid": String(item.cid),
-                ])
-                return
-            }
-            applyPresentationMetadata(to: prep.item, for: item)
-            rememberActivePlayURL(info)
-            self.currentQn = info.quality
-            let player = AVPlayer(playerItem: prep.item)
-            // Leave `automaticallyWaitsToMinimizeStalling` at its
-            // default (`true`). With our HLS proxy AVPlayer needs to
-            // fetch the master + media playlists and the init
-            // segment before it can emit frames; forcing the flag
-            // off makes it call `play()` before there is anything
-            // to render and the playback gets stuck at rate=1 with
-            // no frames (the user has to tap once to unstick it).
-            self.activePreparation = prep
-            observeItemStatus(prep.item, generation: generation)
-            setPlayer(player)
-            applyPlaybackIntent(to: player)
-            let startupMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
-            var meta = prep.logSummary
-            meta["aid"] = String(item.aid)
-            meta["cid"] = String(item.cid)
-            meta["quality"] = String(info.quality)
-            meta["available"] = finalQualities.map { String($0.qn) }.joined(separator: ",")
-            meta["streamType"] = info.streamType
-            meta["videoCodec"] = info.videoCodec.isEmpty ? "-" : info.videoCodec
-            meta["audioCodec"] = info.audioCodec.isEmpty ? "-" : info.audioCodec
-            meta["audioQuality"] = String(info.audioQuality)
-            meta["audioQualityLabel"] = info.audioQualityLabel.isEmpty ? "-" : info.audioQualityLabel
-            meta["availableAudio"] = availableAudioQualities.map { String($0.qn) }.joined(separator: ",")
-            meta["separateAudio"] = info.audioUrl == nil ? "false" : "true"
-            meta["prepMs"] = String(prep.totalElapsedMs)
-            meta["startupMs"] = String(startupMs)
-            AppLog.info("player", "播放器已就绪", metadata: meta)
-            if let msg = info.debugMessage {
-                AppLog.warning("player", "core 返回调试信息", metadata: ["detail": msg])
-            }
+            try await loadOnline(context)
         } catch {
             guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
             errorText = error.localizedDescription
@@ -496,6 +366,174 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         }
         if isCurrentLoad(generation, aid: item.aid, cid: item.cid) {
             isLoading = false
+        }
+    }
+
+    /// Immutable across awaits. The page may be reused for a new part while
+    /// an earlier version or a network request is still being prepared.
+    private struct LoadContext {
+        let item: FeedItemDTO
+        let generation: UInt64
+        let startedAt: CFTimeInterval
+        let previous: FeedItemDTO?
+        let isSameVideo: Bool
+        let preferredQn: Int64
+        let audioQn: Int64
+    }
+
+    private func resetMedia(for item: FeedItemDTO, isPartSwitch: Bool) {
+        rejectedEntries.removeAll()
+        activeEntryID = nil
+        localDirectory = nil
+        blockedQns.removeAll()
+        playbackCodecPreference = "auto"
+        currentVideoCodec = ""
+        isCurrentSourceOffline = false
+        didAttemptAVCRecovery = false
+        pageCache.clearMediaData()
+        // Switching to a different video/part inside the same
+        // route should always auto-play the replacement source.
+        // Do this before we tear the old player down so the audio
+        // session stays claimed across the hand-off and stale
+        // `.paused` callbacks from the outgoing player cannot
+        // permanently flip the new source into a non-playing
+        // intent.
+        handle(.prepareAutoplayForMediaReplacement)
+        PlayerAudioSessionCoordinator.shared.setSessionNeeded(shouldHoldAudioSession, by: self)
+        // Replacing the media inside the same player route (分 P /
+        // 合集切换 uses `replaceCurrent`) must tear the outgoing
+        // source down immediately. Otherwise the old AVPlayerItem
+        // keeps its audio/render pipeline alive while we fetch and
+        // prepare the next source, producing overlapping audio.
+        // Keep the logical playback intent as `.play` so the audio
+        // session stays claimed throughout the hand-off.
+        resetCurrentPlaybackForMediaSwitch()
+        interactiveVideo.reset()
+        activeInteractiveInfo = nil
+        isInteractiveVideo = false
+        pendingResumeMs = item.resumePositionMs.map { max(0, $0) }
+        pendingResumeIsLocal = false
+        if isPartSwitch, pendingResumeMs == nil {
+            pendingResumeMs = 0
+        }
+        currentVideoSizeHint = videoSizeHint(from: item.dimension)
+    }
+
+    private func loadCachedVersion(_ context: LoadContext, exactEntry: Bool) async throws -> Bool {
+        let item = context.item
+        let generation = context.generation
+        while let offline = await OfflineDownloadService.shared.playbackSource(
+            for: item, preferredQn: context.preferredQn, audioQn: context.audioQn,
+            excluding: rejectedEntries, exactEntry: exactEntry
+        ) {
+            guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { throw CancellationError() }
+            do {
+                activeEntryID = offline.metadata.id
+                localDirectory = offline.directory
+                if pendingResumeMs == nil {
+                    pendingResumeMs = (UserDefaults.standard.object(forKey: progressKey) as? NSNumber)?.int64Value
+                }
+                try await loadOfflineSource(offline, item: item, generation: generation, startedAt: context.startedAt)
+                if isCurrentLoad(generation, aid: item.aid, cid: item.cid) { isLoading = false }
+                return true
+            } catch {
+                guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { throw CancellationError() }
+                rejectLocalSource()
+                AppLog.warning("player", "本地媒体无法解析，尝试其他可用版本")
+            }
+        }
+        return false
+    }
+
+    private func loadOnline(_ context: LoadContext) async throws {
+        let item = context.item
+        let generation = context.generation
+        let preferredQn = context.preferredQn
+        let requestedAudioQn = context.audioQn
+        let discoveryQnTarget = max(preferredQn, discoveryQn)
+        let initial = try await fetchPlayUrl(for: item, qn: discoveryQnTarget, audioQn: requestedAudioQn)
+        guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
+        let qualities = normalizedQualities(from: initial)
+        let targetQn = resolveTargetQn(preferredQn: preferredQn, qualities: qualities, fallback: initial.quality)
+        let info: PlayUrlDTO
+        if let selected = initial.selecting(targetQn) {
+            // The narrowed track carries only its own URLs.
+            if selected.quality != initial.quality {
+                pageCache.storePlayURL(initial, variant: playURLCacheVariant())
+            }
+            info = selected
+        } else {
+            info = try await fetchPlayUrl(for: item, qn: targetQn, audioQn: requestedAudioQn)
+        }
+        guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
+        let selectedQualities = normalizedQualities(from: info)
+        let finalQualities = selectedQualities.isEmpty ? qualities : selectedQualities
+        self.availableQualities = finalQualities
+        rememberPlayURL(info)
+        self.availableAudioQualities = normalizedAudioQualities(from: info)
+        self.currentAudioQn = info.audioQuality
+        // Capture server-recorded resume position. Treated as a
+        // single-shot — `observeItemStatus` consumes it on the
+        // first `.readyToPlay`, then clears the field so future
+        // quality switches don't re-seek backward.
+        //
+        // `lastPlayTimeMs` is aid-level: the server reports the most
+        // recent position across ALL parts, with `lastPlayCid`
+        // identifying which part it belongs to. Only honor it when
+        // it belongs to the part we are loading, otherwise switching
+        // 分P would inherit another part's progress.
+        if !context.isSameVideo {
+            self.pendingResumeMs = PlayerResumePolicy.initialResumeMilliseconds(
+                previous: context.previous,
+                next: item,
+                explicitMilliseconds: item.resumePositionMs,
+                serverMilliseconds: info.lastPlayTimeMs,
+                serverCid: info.lastPlayCid
+            )
+        }
+
+        let prep = try await prepareMedia(info, start: nil)
+        guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else {
+            prep.release()
+            AppLog.debug("player", "丢弃过期播放器加载结果", metadata: [
+                "aid": String(item.aid),
+                "cid": String(item.cid),
+            ])
+            return
+        }
+        applyPresentationMetadata(to: prep.item, for: item)
+        rememberActivePlayURL(info)
+        self.currentQn = info.quality
+        let player = AVPlayer(playerItem: prep.item)
+        // Leave `automaticallyWaitsToMinimizeStalling` at its
+        // default (`true`). With our HLS proxy AVPlayer needs to
+        // fetch the master + media playlists and the init
+        // segment before it can emit frames; forcing the flag
+        // off makes it call `play()` before there is anything
+        // to render and the playback gets stuck at rate=1 with
+        // no frames (the user has to tap once to unstick it).
+        self.activePreparation = prep
+        observeItemStatus(prep.item, generation: generation)
+        setPlayer(player)
+        applyPlaybackIntent(to: player)
+        let startupMs = Int((CFAbsoluteTimeGetCurrent() - context.startedAt) * 1000)
+        var meta = prep.logSummary
+        meta["aid"] = String(item.aid)
+        meta["cid"] = String(item.cid)
+        meta["quality"] = String(info.quality)
+        meta["available"] = finalQualities.map { String($0.qn) }.joined(separator: ",")
+        meta["streamType"] = info.streamType
+        meta["videoCodec"] = info.videoCodec.isEmpty ? "-" : info.videoCodec
+        meta["audioCodec"] = info.audioCodec.isEmpty ? "-" : info.audioCodec
+        meta["audioQuality"] = String(info.audioQuality)
+        meta["audioQualityLabel"] = info.audioQualityLabel.isEmpty ? "-" : info.audioQualityLabel
+        meta["availableAudio"] = availableAudioQualities.map { String($0.qn) }.joined(separator: ",")
+        meta["separateAudio"] = info.audioUrl == nil ? "false" : "true"
+        meta["prepMs"] = String(prep.totalElapsedMs)
+        meta["startupMs"] = String(startupMs)
+        AppLog.info("player", "播放器已就绪", metadata: meta)
+        if let msg = info.debugMessage {
+            AppLog.warning("player", "core 返回调试信息", metadata: ["detail": msg])
         }
     }
 
@@ -1060,59 +1098,54 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     func switchQuality(to qn: Int64) async {
+        await switchTrack(video: qn, audio: currentAudioQn, changingAudio: false)
+    }
+
+    func switchAudioQuality(to audioQn: Int64) async {
+        await switchTrack(video: currentQn, audio: audioQn, changingAudio: true)
+    }
+
+    private func switchTrack(video qn: Int64, audio audioQn: Int64, changingAudio: Bool) async {
         guard !isClosing, !interactiveVideo.isTransitioning, let player else { return }
         let generation = loadGeneration
         let resumeAt = player.currentTime()
-        AppLog.info("player", "开始切换清晰度", metadata: [
-            "aid": String(aid),
-            "cid": String(cid),
-            "fromQn": String(currentQn),
-            "toQn": String(qn),
-        ])
+        let label = changingAudio ? "音质" : "清晰度"
+        let log = ["aid": String(aid), "cid": String(cid), "qn": String(qn), "audioQn": String(audioQn)]
+        AppLog.info("player", "开始切换\(label)", metadata: log)
+
+        // Detach KVO and the item before releasing the proxy. Otherwise a 404
+        // on the outgoing item can start a competing automatic recovery.
+        stopHeartbeat()
+        isVideoReady = false
+        itemStatusObservation = nil
+        suppressNextObservedPlaybackIntent(.pause)
+        player.pause()
+        endTemporarySpeedBoost(on: player)
+        clearPlaybackCompletionObserver()
+        player.replaceCurrentItem(with: nil)
+        activePreparation?.release()
+        activePreparation = nil
+
         do {
-            stopHeartbeat()
-            // Detach the active item and its KVO BEFORE tearing the
-            // proxy down. Otherwise the old item's resource loader
-            // starts getting 404s the instant the token is gone, the
-            // item flips to `.failed`, and our `observeItemStatus`
-            // auto-reload kicks in mid-switch and races the new
-            // `makeItem` we are about to await.
-            isVideoReady = false
-            itemStatusObservation = nil
-            suppressNextObservedPlaybackIntent(.pause)
-            player.pause()
-            endTemporarySpeedBoost(on: player)
-            clearPlaybackCompletionObserver()
-            player.replaceCurrentItem(with: nil)
-            activePreparation?.release()
-            activePreparation = nil
-            // Releasing the previous source before allocating the new
-            // one keeps the proxy token table from growing across
-            // switches without tearing down other tab's retained players.
             let info: PlayUrlDTO
             if let item = lastLoadedItem {
                 let offline = await OfflineDownloadService.shared.playbackSource(
-                    for: item,
-                    preferredQn: qn,
-                    audioQn: currentAudioQn,
-                    excluding: rejectedEntries
+                    for: item, preferredQn: qn, audioQn: audioQn, excluding: rejectedEntries
                 )
-                guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
-                if let offline, offline.metadata.qn == qn {
+                guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
+                // Video changes accept the best audio on that local version.
+                // An explicit audio change must match both tracks.
+                if let offline, offline.metadata.qn == qn, !changingAudio || offline.metadata.audioQn == audioQn {
                     info = offline.play
                     activeEntryID = offline.metadata.id
                     localDirectory = offline.directory
-                    AppLog.info("player", "清晰度切换命中离线缓存", metadata: [
-                        "aid": String(item.aid),
-                        "cid": String(item.cid),
-                        "qn": String(qn),
-                    ])
+                    AppLog.info("player", "\(label)切换命中离线缓存", metadata: log)
                 } else {
                     guard !offlineRoute else { throw OfflineDownloadError.message("没有可用的离线版本") }
-                    info = try await fetchPlayUrl(for: item, qn: qn)
+                    info = try await fetchPlayUrl(for: item, qn: qn, audioQn: audioQn)
                 }
             } else {
-                info = try await fetchPlayUrl(aid: aid, cid: cid, qn: qn)
+                info = try await fetchPlayUrl(aid: aid, bvid: bvid, cid: cid, qn: qn, audioQn: audioQn)
             }
             guard isCurrentLoad(generation, aid: aid, cid: cid) else { return }
             rememberPlayURL(info)
@@ -1136,35 +1169,31 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             guard isCurrentLoad(generation, aid: aid, cid: cid),
                   self.player === player, player.currentItem === prep.item else { return }
             applyPlaybackIntent(to: player)
-            self.availableQualities = normalizedQualities(from: info)
-            self.currentQn = info.quality
-            self.availableAudioQualities = normalizedAudioQualities(from: info)
-            self.currentAudioQn = info.audioQuality
-            var meta = prep.logSummary
-            meta["aid"] = String(aid)
-            meta["cid"] = String(cid)
-            meta["quality"] = String(info.quality)
-            meta["resumeSec"] = String(format: "%.3f", resumeAt.seconds)
-            meta["streamType"] = info.streamType
-            meta["videoCodec"] = info.videoCodec.isEmpty ? "-" : info.videoCodec
-            meta["audioCodec"] = info.audioCodec.isEmpty ? "-" : info.audioCodec
-            meta["audioQuality"] = String(info.audioQuality)
-            meta["audioQualityLabel"] = info.audioQualityLabel.isEmpty ? "-" : info.audioQualityLabel
-            meta["availableAudio"] = availableAudioQualities.map { String($0.qn) }.joined(separator: ",")
-            meta["separateAudio"] = info.audioUrl == nil ? "false" : "true"
-            meta["prepMs"] = String(prep.totalElapsedMs)
-            AppLog.info("player", "清晰度切换成功", metadata: meta)
+            if !changingAudio {
+                availableQualities = normalizedQualities(from: info)
+                currentQn = info.quality
+            }
+            currentAudioQn = info.audioQuality
+            availableAudioQualities = normalizedAudioQualities(from: info)
+            var summary = prep.logSummary.merging(log) { current, _ in current }
+            summary["quality"] = String(info.quality)
+            summary["audioQuality"] = String(info.audioQuality)
+            summary["resumeSec"] = String(format: "%.3f", resumeAt.seconds)
+            summary["prepMs"] = String(prep.totalElapsedMs)
+            summary["streamType"] = info.streamType
+            summary["videoCodec"] = info.videoCodec
+            summary["audioCodec"] = info.audioCodec
+            summary["audioQualityLabel"] = info.audioQualityLabel
+            summary["availableAudio"] = availableAudioQualities.map { String($0.qn) }.joined(separator: ",")
+            summary["separateAudio"] = String(info.audioUrl != nil)
+            AppLog.info("player", "\(label)切换成功", metadata: summary)
             if let msg = info.debugMessage {
                 AppLog.warning("player", "core 返回调试信息", metadata: ["detail": msg])
             }
         } catch {
             guard isCurrentLoad(generation, aid: aid, cid: cid) else { return }
             errorText = error.localizedDescription
-            AppLog.error("player", "清晰度切换失败", error: error, metadata: [
-                "aid": String(aid),
-                "cid": String(cid),
-                "toQn": String(qn),
-            ])
+            AppLog.error("player", "\(label)切换失败", error: error, metadata: log)
         }
     }
 
@@ -1850,23 +1879,11 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         }
     }
 
-    private func fetchPlayUrl(aid: Int64, cid: Int64, qn: Int64) async throws -> PlayUrlDTO {
-        try await fetchPlayUrl(aid: aid, bvid: bvid, cid: cid, qn: qn, audioQn: currentAudioQn)
-    }
-
-    private func fetchPlayUrl(for item: FeedItemDTO, qn: Int64) async throws -> PlayUrlDTO {
-        try await fetchPlayUrl(for: item, qn: qn, audioQn: currentAudioQn)
-    }
-
     private func fetchPlayUrl(for item: FeedItemDTO, qn: Int64, audioQn: Int64) async throws -> PlayUrlDTO {
         if item.isPGC {
             return try await fetchPgcPlayUrl(item: item, qn: qn, audioQn: audioQn)
         }
         return try await fetchPlayUrl(aid: item.aid, bvid: item.bvid, cid: item.cid, qn: qn, audioQn: audioQn)
-    }
-
-    private func fetchPlayUrl(aid: Int64, cid: Int64, qn: Int64, audioQn: Int64) async throws -> PlayUrlDTO {
-        try await fetchPlayUrl(aid: aid, bvid: bvid, cid: cid, qn: qn, audioQn: audioQn)
     }
 
     private func fetchPlayUrl(aid: Int64, bvid: String, cid: Int64, qn: Int64, audioQn: Int64) async throws -> PlayUrlDTO {
@@ -2352,90 +2369,6 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         case 30232: return "132K"
         case 30216: return "64K"
         default: return "音质 \(qn)"
-        }
-    }
-
-    func switchAudioQuality(to audioQn: Int64) async {
-        guard !isClosing, !interactiveVideo.isTransitioning, let player else { return }
-        let generation = loadGeneration
-        let resumeAt = player.currentTime()
-        AppLog.info("player", "开始切换音质", metadata: [
-            "aid": String(aid),
-            "cid": String(cid),
-            "fromAudioQn": String(currentAudioQn),
-            "toAudioQn": String(audioQn),
-        ])
-        do {
-            stopHeartbeat()
-            isVideoReady = false
-            itemStatusObservation = nil
-            suppressNextObservedPlaybackIntent(.pause)
-            player.pause()
-            endTemporarySpeedBoost(on: player)
-            clearPlaybackCompletionObserver()
-            player.replaceCurrentItem(with: nil)
-            activePreparation?.release()
-            activePreparation = nil
-            let info: PlayUrlDTO
-            if let item = lastLoadedItem {
-                let offline = await OfflineDownloadService.shared.playbackSource(
-                    for: item,
-                    preferredQn: currentQn,
-                    audioQn: audioQn,
-                    excluding: rejectedEntries
-                )
-                guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
-                if let offline, offline.metadata.qn == currentQn, offline.metadata.audioQn == audioQn {
-                    info = offline.play
-                    activeEntryID = offline.metadata.id
-                    localDirectory = offline.directory
-                    AppLog.info("player", "音质切换命中离线缓存", metadata: [
-                        "aid": String(item.aid),
-                        "cid": String(item.cid),
-                        "qn": String(currentQn),
-                        "audioQn": String(audioQn),
-                    ])
-                } else {
-                    guard !offlineRoute else { throw OfflineDownloadError.message("没有可用的离线版本") }
-                    info = try await fetchPlayUrl(for: item, qn: currentQn, audioQn: audioQn)
-                }
-            } else {
-                info = try await fetchPlayUrl(aid: aid, cid: cid, qn: currentQn, audioQn: audioQn)
-            }
-            guard isCurrentLoad(generation, aid: aid, cid: cid) else { return }
-            rememberPlayURL(info)
-            let prep = try await prepareMedia(info, start: resumeAt.seconds)
-            guard isCurrentLoad(generation, aid: aid, cid: cid) else {
-                prep.release()
-                return
-            }
-            if let item = lastLoadedItem {
-                applyPresentationMetadata(to: prep.item, for: item)
-            }
-            stopHeartbeat()
-            activePreparation = prep
-            rememberActivePlayURL(info)
-            observeItemStatus(prep.item, generation: generation)
-            player.replaceCurrentItem(with: prep.item)
-            observePlaybackCompletion(for: player)
-            await player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero)
-            guard isCurrentLoad(generation, aid: aid, cid: cid),
-                  self.player === player, player.currentItem === prep.item else { return }
-            applyPlaybackIntent(to: player)
-            self.currentAudioQn = info.audioQuality
-            self.availableAudioQualities = normalizedAudioQualities(from: info)
-            AppLog.info("player", "音质切换成功", metadata: [
-                "audioQuality": String(info.audioQuality),
-                "audioQualityLabel": info.audioQualityLabel,
-            ])
-        } catch {
-            guard isCurrentLoad(generation, aid: aid, cid: cid) else { return }
-            errorText = error.localizedDescription
-            AppLog.error("player", "音质切换失败", error: error, metadata: [
-                "aid": String(aid),
-                "cid": String(cid),
-                "toAudioQn": String(audioQn),
-            ])
         }
     }
 
