@@ -326,6 +326,27 @@ final class SplitFeedTransitionCoordinatorTests: XCTestCase {
         XCTAssertEqual(currentPageSource.hiddenStates.last, false)
     }
 
+    func testInterruptedEntryCanExitWithoutLeavingCardsHidden() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let coordinator = SplitFeedTransitionCoordinator(windowProvider: { window }, animationDuration: 0.01)
+        let source = Source()
+        source.canEnter = true
+        source.canExit = true
+        coordinator.register(source: source, configuration: SplitFeedTransitionConfiguration(
+            containerSize: window.bounds.size, targetLeftWidth: 500, fullColumns: 4, splitColumns: 2
+        ))
+        XCTAssertTrue(coordinator.prepareEntering(target: .media(FeedStableIdentity(aid: 1))))
+        coordinator.cancel()
+        XCTAssertEqual(source.hiddenStates.last, false)
+        XCTAssertTrue(coordinator.prepareExiting())
+        XCTAssertEqual(source.hiddenStates.last, true)
+        waitForAnimations()
+        XCTAssertEqual(source.hiddenStates.last, false)
+        XCTAssertFalse(coordinator.isAnimating)
+    }
+
     func testVisibilityRejectsAnOccludedBackgroundPage() {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
         let root = UIViewController()
@@ -905,6 +926,10 @@ final class VirtualizedCollectionLifecycleTests: XCTestCase {
             controller.view.layoutIfNeeded()
             let configuration = SplitFeedTransitionConfiguration(containerSize: window.bounds.size, targetLeftWidth: 518,
                                                                   fullColumns: 4, splitColumns: 2)
+            var reduced = configuration
+            reduced.reduceMotion = true
+            XCTAssertTrue(controller.makeSnapshots(direction: .entering, selectedTarget: .media(FeedStableIdentity(aid: 1)),
+                                                   configuration: reduced).isEmpty)
             let entering = controller.makeSnapshots(direction: .entering, selectedTarget: .media(FeedStableIdentity(aid: 1)),
                                                      configuration: configuration)
             XCTAssertFalse(entering.isEmpty)

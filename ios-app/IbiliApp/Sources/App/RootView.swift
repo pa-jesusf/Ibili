@@ -113,6 +113,8 @@ struct RootView: View {
     @State private var selectedMainTab: MainTab = .home
     @State private var retainsDismissedPlayerHost = false
     @State private var releaseDismissedPlayerHostWork: DispatchWorkItem?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var splitEntryWork: DispatchWorkItem?
     @State private var splitDetailProgress: CGFloat = 0
     @State private var splitRootDismissWork: DispatchWorkItem?
     @State private var splitLayoutBaseSize: CGSize?
@@ -184,6 +186,7 @@ struct RootView: View {
             .onAppear {
                 handleRootSizeChange(proxy.size)
                 router.onWillSelectContent = { target in
+                    guard router.pending == nil else { return }
                     _ = splitFeedTransition.prepareEntering(target: target)
                 }
             }
@@ -211,8 +214,12 @@ struct RootView: View {
                 "path": NavigationTrace.sessionPathSummary(router.path),
             ], includeStack: true)
             guard newValue != nil else { return }
-            splitRootDismissWork?.cancel()
-            splitRootDismissWork = nil
+            if splitRootDismissWork != nil {
+                // A different selection won the race with the outgoing detail.
+                cancelSplitWork()
+                splitFeedTransition.cancel()
+                splitDetailProgress = 1
+            }
             releaseDismissedPlayerHostWork?.cancel()
             releaseDismissedPlayerHostWork = nil
             retainsDismissedPlayerHost = false
@@ -227,10 +234,12 @@ struct RootView: View {
             ], includeStack: true)
             splitDetailProgress = 0
             splitLayoutBaseSize = nil
+            cancelSplitWork()
             splitFeedTransition.cancel()
         }
         .onDisappear {
             router.onWillSelectContent = nil
+            cancelSplitWork()
             splitFeedTransition.cancel()
         }
     }
@@ -243,7 +252,8 @@ struct RootView: View {
                 containerSize: size,
                 targetLeftWidth: splitMetrics.previewLeftWidth ?? splitMetrics.leftWidth,
                 fullColumns: splitMetrics.fullColumns,
-                splitColumns: splitMetrics.targetColumns
+                splitColumns: splitMetrics.targetColumns,
+                reduceMotion: reduceMotion
             )
             ZStack(alignment: .leading) {
                 MainTabView(
@@ -304,44 +314,62 @@ struct RootView: View {
         }
     }
 
-    private func updateSplitDetailProgress(isActive: Bool) {
+    private func cancelSplitWork() {
+        splitEntryWork?.cancel()
+        splitEntryWork = nil
         splitRootDismissWork?.cancel()
         splitRootDismissWork = nil
-        if isActive {
-            splitDetailProgress = 0
-            DispatchQueue.main.async {
-                withAnimation(.timingCurve(0.22, 0.8, 0.2, 1, duration: 0.34)) {
-                    splitDetailProgress = 1
-                }
-            }
-        } else {
-            withAnimation(.timingCurve(0.22, 0.8, 0.2, 1, duration: 0.30)) {
-                splitDetailProgress = 0
+    }
+
+    private func updateSplitDetailProgress(isActive: Bool) {
+        cancelSplitWork()
+        guard isActive, !reduceMotion else {
+            splitDetailProgress = isActive ? 1 : 0
+            return
+        }
+        splitDetailProgress = 0
+        let work = DispatchWorkItem {
+            splitEntryWork = nil
+            guard router.pending != nil else { return }
+            withAnimation(SplitFeedTransitionDirection.entering.detailAnimation) {
+                splitDetailProgress = 1
             }
         }
+        splitEntryWork = work
+        DispatchQueue.main.async(execute: work)
     }
 
     private func dismissSplitRoot() {
-        guard router.pending != nil else { return }
-        splitRootDismissWork?.cancel()
+        guard let dismissingRouteID = router.pending?.id, splitRootDismissWork == nil else { return }
+        cancelSplitWork()
+        if splitFeedTransition.isAnimating { splitFeedTransition.cancel() }
         _ = splitFeedTransition.prepareExiting()
-        withAnimation(.timingCurve(0.22, 0.8, 0.2, 1, duration: 0.30)) {
+        let direction = SplitFeedTransitionDirection.exiting
+        withAnimation(reduceMotion ? nil : direction.detailAnimation) {
             splitDetailProgress = 0
         }
-        let dismissingRouteID = router.pending?.id
         let work = DispatchWorkItem {
-            guard router.pending?.id == dismissingRouteID,
-                  router.path.count <= 1 else { return }
+            splitRootDismissWork = nil
+            guard router.pending?.id == dismissingRouteID, router.path.count <= 1 else {
+                if router.pending != nil {
+                    splitFeedTransition.cancel()
+                    splitDetailProgress = 1
+                }
+                return
+            }
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 router.closeSession()
             }
             splitLayoutBaseSize = nil
-            splitRootDismissWork = nil
         }
-        splitRootDismissWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+        if reduceMotion {
+            work.perform()
+        } else {
+            splitRootDismissWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + direction.duration, execute: work)
+        }
     }
 
     private struct SplitLayoutMetrics: Equatable {

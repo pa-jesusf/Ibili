@@ -6,11 +6,24 @@ struct SplitFeedTransitionConfiguration: Equatable {
     let targetLeftWidth: CGFloat
     let fullColumns: Int
     let splitColumns: Int
+    var reduceMotion = false
 }
 
 enum SplitFeedTransitionDirection {
     case entering
     case exiting
+
+    var duration: TimeInterval { self == .entering ? 0.34 : 0.30 }
+    private var first: CGPoint { CGPoint(x: 0.22, y: 0.8) }
+    private var second: CGPoint { CGPoint(x: 0.2, y: 1) }
+
+    var detailAnimation: Animation {
+        .timingCurve(Double(first.x), Double(first.y), Double(second.x), Double(second.y), duration: duration)
+    }
+
+    var cardTiming: UICubicTimingParameters {
+        UICubicTimingParameters(controlPoint1: first, controlPoint2: second)
+    }
 }
 
 enum SplitFeedTransitionTarget: Hashable {
@@ -102,13 +115,13 @@ final class SplitFeedTransitionCoordinator: ObservableObject {
     private var animator: UIViewPropertyAnimator?
     private weak var overlayView: UIView?
     private let windowProvider: @MainActor () -> UIWindow?
-    private let animationDuration: TimeInterval
+    private let animationDuration: TimeInterval?
 
     private(set) var isAnimating = false
 
     init(
         windowProvider: @escaping @MainActor () -> UIWindow? = SplitFeedTransitionCoordinator.foregroundWindow,
-        animationDuration: TimeInterval = 0.34
+        animationDuration: TimeInterval? = nil
     ) {
         self.windowProvider = windowProvider
         self.animationDuration = animationDuration
@@ -148,9 +161,10 @@ final class SplitFeedTransitionCoordinator: ObservableObject {
     }
 
     func cancel() {
-        animator?.stopAnimation(true)
+        if animator?.state == .active { animator?.stopAnimation(true) }
         animator = nil
         overlayView?.removeFromSuperview()
+        overlayView = nil
         activeSource?.setTransitionCardsHidden(false)
         registrations.compactMap(\.source).forEach { $0.setTransitionCardsHidden(false) }
         activeSource = nil
@@ -205,7 +219,10 @@ final class SplitFeedTransitionCoordinator: ObservableObject {
         source.setTransitionCardsHidden(true)
         isAnimating = true
 
-        let animator = UIViewPropertyAnimator(duration: animationDuration, dampingRatio: 0.92)
+        let animator = UIViewPropertyAnimator(
+            duration: animationDuration ?? direction.duration,
+            timingParameters: direction.cardTiming
+        )
         animator.addAnimations {
             for snapshot in snapshots {
                 snapshot.view.frame = snapshot.endFrame
@@ -213,13 +230,19 @@ final class SplitFeedTransitionCoordinator: ObservableObject {
         }
         animator.addCompletion { [weak self, weak source, weak overlay] _ in
             DispatchQueue.main.async {
-                overlay?.removeFromSuperview()
-                source?.setTransitionCardsHidden(false)
-                self?.animator = nil
-                self?.isAnimating = false
-                if direction == .exiting {
-                    self?.activeSource = nil
+                guard let overlay else { return }
+                overlay.removeFromSuperview()
+                // Cancellation can start another transition before this main-queue turn.
+                guard let self else {
+                    source?.setTransitionCardsHidden(false)
+                    return
                 }
+                guard self.overlayView === overlay else { return }
+                self.overlayView = nil
+                source?.setTransitionCardsHidden(false)
+                self.animator = nil
+                self.isAnimating = false
+                if direction == .exiting { self.activeSource = nil }
             }
         }
         self.animator = animator

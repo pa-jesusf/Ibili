@@ -568,6 +568,8 @@ extension HomeFeedCollectionViewController: SplitFeedTransitionSource {
             targetWidth: targetWidth
         )
 
+        // Preserve the scroll anchor even when accessibility disables movement.
+        guard !configuration.reduceMotion else { return [] }
         return visible.compactMap { indexPath, cell, startFrame in
             guard let snapshot = cell.snapshotView(afterScreenUpdates: false) else { return nil }
             let index = indexPath.item
