@@ -99,6 +99,42 @@ final class SharedInfrastructureTests: XCTestCase {
         XCTAssertTrue(Set([2, 3, 4]).isSubset(of: Set(latest.changed)))
     }
 
+    func testPlayerArtworkSharesConcurrentWorkAndRetriesFailures() async {
+        actor Remote {
+            var count = 0
+            func fetch() async -> Data? {
+                count += 1
+                if count == 1 { return nil }
+                try? await Task.sleep(nanoseconds: 30_000_000)
+                return Data([42])
+            }
+        }
+        let remote = Remote()
+        let store = PlayerArtworkStore { _ in await remote.fetch() }
+        let url = "https://example.org/same.png"
+        let failed = await store.load(from: url)
+        XCTAssertNil(failed)
+        await withTaskGroup(of: Data?.self) { group in
+            for _ in 0..<8 { group.addTask { await store.load(from: url) } }
+            for await data in group { XCTAssertEqual(data, Data([42])) }
+        }
+        let cached = await store.load(from: url)
+        XCTAssertEqual(cached, Data([42]))
+        let calls = await remote.count
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testLocalArtworkCanBeReplacedWithoutStaleRemoteCache() async throws {
+        let store = PlayerArtworkStore { _ in XCTFail("remote request for offline image"); return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        for value: UInt8 in [41, 42] {
+            try Data([value]).write(to: url)
+            let local = await store.load(from: url.absoluteString)
+            XCTAssertEqual(local, Data([value]))
+        }
+    }
+
     func testImageCacheReadsExistingLowercaseSHA256Path() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

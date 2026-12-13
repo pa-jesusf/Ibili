@@ -2425,30 +2425,3 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         return item
     }
 }
-
-actor PlayerArtworkStore {
-    static let shared = PlayerArtworkStore()
-
-    private let cache = NSCache<NSURL, NSData>()
-
-    func load(from urlString: String) async -> Data? {
-        guard !urlString.isEmpty, let url = URL(string: urlString) else { return nil }
-        if url.isFileURL { return try? Data(contentsOf: url) }
-        if let cached = cache.object(forKey: url as NSURL) {
-            return cached as Data
-        }
-        do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            if let http = response as? HTTPURLResponse,
-               !(200..<300).contains(http.statusCode) {
-                return nil
-            }
-            guard let image = UIImage(data: data),
-                  let pngData = image.pngData() else { return nil }
-            cache.setObject(pngData as NSData, forKey: url as NSURL, cost: pngData.count)
-            return pngData
-        } catch {
-            return nil
-        }
-    }
-}
