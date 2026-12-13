@@ -59,6 +59,7 @@ final class DeepLinkRouter: ObservableObject {
             hasher.combine(item.epID)
             hasher.combine(item.seasonID)
             hasher.combine(item.isPGC)
+            hasher.combine(item.offlineEntryID)
             hasher.combine(item.linkSelection)
             hasher.combine(item.resumePositionMs)
             hasher.combine(offlineOnly)
@@ -73,6 +74,7 @@ final class DeepLinkRouter: ObservableObject {
                 && lhs.item.epID == rhs.item.epID
                 && lhs.item.seasonID == rhs.item.seasonID
                 && lhs.item.isPGC == rhs.item.isPGC
+                && lhs.item.offlineEntryID == rhs.item.offlineEntryID
                 && lhs.item.linkSelection == rhs.item.linkSelection
                 && lhs.item.resumePositionMs == rhs.item.resumePositionMs
                 && lhs.offlineOnly == rhs.offlineOnly
@@ -764,6 +766,7 @@ final class DeepLinkRouter: ObservableObject {
             && currentItem.cid == item.cid
             && currentItem.epID == item.epID
             && currentItem.isPGC == item.isPGC
+            && currentItem.offlineEntryID == item.offlineEntryID
             && currentItem.linkSelection == item.linkSelection
             && currentItem.resumePositionMs == item.resumePositionMs
     }

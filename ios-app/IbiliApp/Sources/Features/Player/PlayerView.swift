@@ -7,6 +7,7 @@ import UIKit
 private func resolvePlayableItemIfNeeded(_ item: FeedItemDTO) async throws -> FeedItemDTO {
     guard !item.isPGC else { return item }
     guard item.cid <= 0 || item.aid <= 0 || item.linkSelection != nil else { return item }
+    if let local = await OfflineDownloadService.shared.resolveLocalLink(item) { return local }
     let view = try await VideoDetailRepository.shared.detail(aid: item.aid, bvid: item.bvid)
     return try VideoLinkRequest.resolve(item, using: view)
 }
@@ -62,7 +63,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var activeInteractiveInfo: InteractiveVideoInfoDTO?
     private var sponsorAvailabilitySubscription: AnyCancellable?
     private var sponsorBindingTask: Task<Void, Never>?
-    private var sponsorOfflineOnly = false
+    private var offlineRoute = false
     /// Server-recorded resume position for the *current* (aid,cid).
     /// Captured from `playurl.last_play_time_ms` and consumed once when
     /// the AVPlayerItem first reaches `.readyToPlay` so we don't fight
@@ -92,7 +93,14 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var playbackCacheVariant: String = AppSettings.shared.playbackCacheVariantKey()
     private var playbackCodecPreference: String = "auto"
     private var currentVideoCodec: String = ""
-    private var isCurrentSourceOffline = false
+    @Published private(set) var isCurrentSourceOffline = false
+    @Published private(set) var localDirectory: URL?
+    private var activeEntryID: String?
+    private var rejectedEntries: Set<String> = []
+    private var localProgressObserver: Any?
+    private weak var localProgressPlayer: AVPlayer?
+    private var localProgressKey: String?
+    private var progressKey: String { "ibili.offline.resume.\(aid).\(cid)" }
     private var didAttemptAVCRecovery = false
     /// Number of automatic recovery attempts the view-model has issued
     /// for the current `(aid, cid)`. Reset to zero in `load(...)`.
@@ -277,7 +285,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             }
         }
         guard !isClosing, !Task.isCancelled else { return }
-        if let player, aid == item.aid, cid == item.cid {
+        if let player, aid == item.aid, cid == item.cid, offlineRoute == offlineOnly,
+           lastLoadedItem?.offlineEntryID == item.offlineEntryID {
             if let resume = item.resumePositionMs, resume != lastLoadedItem?.resumePositionMs {
                 lastLoadedItem = item
                 pendingResumeMs = max(0, resume)
@@ -301,14 +310,15 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         // as the same load context so we keep the blocked-qn set; only
         // a fresh navigation to a different (aid,cid) wipes it.
         let previousItem = lastLoadedItem
-        let isSameVideo = (previousItem?.aid == item.aid && previousItem?.cid == item.cid)
+        let isSameVideo = previousItem?.aid == item.aid && previousItem?.cid == item.cid
+            && previousItem?.offlineEntryID == item.offlineEntryID && offlineRoute == offlineOnly
         let isPartSwitch = PlayerResumePolicy.isPartSwitch(from: previousItem, to: item)
         // Flush the outgoing playhead before publishing the next media identity.
         stopHeartbeat()
         aid = item.aid; cid = item.cid
         bvid = item.bvid
         lastLoadedItem = item
-        sponsorOfflineOnly = offlineOnly
+        offlineRoute = offlineOnly
         lastPreferredQn = preferredQn
         let requestedAudioQn = max(0, preferredAudioQn)
         lastPreferredAudioQn = requestedAudioQn
@@ -316,6 +326,9 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         playbackCacheVariant = cacheVariant
         autoReloadAttempts = 0
         if !isSameVideo {
+            rejectedEntries.removeAll()
+            activeEntryID = nil
+            localDirectory = nil
             blockedQns.removeAll()
             playbackCodecPreference = "auto"
             currentVideoCodec = ""
@@ -364,26 +377,28 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             "offlineOnly": String(offlineOnly),
         ])
         do {
-            let offline = await OfflineDownloadService.shared.playbackSource(
-                for: item,
-                preferredQn: preferredQn,
-                audioQn: requestedAudioQn
-            )
-            guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
-            if let offline {
-                try await loadOfflineSource(
-                    offline,
-                    item: item,
-                    generation: generation,
-                    startedAt: startedAt
-                )
-                if isCurrentLoad(generation, aid: item.aid, cid: item.cid) {
-                    isLoading = false
+            while let offline = await OfflineDownloadService.shared.playbackSource(
+                for: item, preferredQn: preferredQn, audioQn: requestedAudioQn,
+                excluding: rejectedEntries, exactEntry: offlineOnly
+            ) {
+                guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
+                do {
+                    activeEntryID = offline.metadata.id
+                    localDirectory = offline.directory
+                    if pendingResumeMs == nil {
+                        pendingResumeMs = (UserDefaults.standard.object(forKey: progressKey) as? NSNumber)?.int64Value
+                    }
+                    try await loadOfflineSource(offline, item: item, generation: generation, startedAt: startedAt)
+                    if isCurrentLoad(generation, aid: item.aid, cid: item.cid) { isLoading = false }
+                    return
+                } catch {
+                    guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
+                    rejectLocalSource()
+                    AppLog.warning("player", "本地媒体无法解析，尝试其他可用版本")
                 }
-                return
-            } else if offlineOnly {
-                throw OfflineDownloadError.message("离线文件不可用或已损坏")
             }
+            guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
+            if offlineOnly { throw OfflineDownloadError.message("离线文件不可用或已损坏") }
 
             let discoveryQnTarget = max(preferredQn, discoveryQn)
             let initial = try await fetchPlayUrl(for: item, qn: discoveryQnTarget, audioQn: requestedAudioQn)
@@ -510,7 +525,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                preferredAudioQn: lastPreferredAudioQn,
                cdnSelection: cdnSelection,
                cacheVariant: playbackCacheVariant,
-               offlineOnly: isCurrentSourceOffline)
+               offlineOnly: offlineRoute)
         guard !isClosing else { return }
         // `load(...)` zeroes the counter; preserve our caller's tally
         // so a chain of failed reloads cannot loop indefinitely.
@@ -519,7 +534,10 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
 
     /// Whether the engine still owns a live proxy stream. False after
     /// iOS suspends the app long enough to kill the listener.
-    private func isEngineAlive() async -> Bool { await HLSProxyEngine.shared.isAlive() }
+    private func isEngineAlive() async -> Bool {
+        if let asset = activePreparation?.item.asset as? AVURLAsset, asset.url.isFileURL { return true }
+        return await HLSProxyEngine.shared.isAlive()
+    }
 
     func handle(_ event: PlayerSessionEvent) {
         guard !isClosing || event == .interfaceDeactivated || event.isPictureInPictureStop else { return }
@@ -585,14 +603,17 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         }
     }
 
+    private func artwork(for item: FeedItemDTO) -> String {
+        if offlineRoute { return localDirectory?.appendingPathComponent("cover.image").absoluteString ?? "" }
+        return BiliImageURL.resized(item.cover, pointSize: CGSize(width: 320, height: 320), quality: 90)
+    }
+
     var nowPlayingMetadata: PlayerNowPlayingMetadata? {
         guard let item = lastLoadedItem else { return nil }
         return PlayerNowPlayingMetadata(
             title: item.title,
             artist: item.author,
-            artworkURL: BiliImageURL.resized(item.cover,
-                                             pointSize: CGSize(width: 320, height: 320),
-                                             quality: 90),
+            artworkURL: artwork(for: item),
             duration: item.durationSec > 0 ? TimeInterval(item.durationSec) : nil
         )
     }
@@ -629,7 +650,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                   !self.isClosing, self.player === player, player.currentItem === playerItem,
                   self.bvid == key.bvid, self.cid == key.cid else { return }
             self.sponsorBlock.bind(player: player, item: playerItem, key: key,
-                                   offlineOnly: self.sponsorOfflineOnly, offlineDirectories: directories,
+                                   offlineOnly: self.offlineRoute, offlineDirectories: directories,
                                    configuration: AppSettings.shared.sponsorConfiguration,
                                    playbackAllowed: self.canUseSponsorTimeline)
         }
@@ -1026,18 +1047,21 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                 let offline = await OfflineDownloadService.shared.playbackSource(
                     for: item,
                     preferredQn: qn,
-                    audioQn: currentAudioQn
+                    audioQn: currentAudioQn,
+                    excluding: rejectedEntries
                 )
                 guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
                 if let offline, offline.metadata.qn == qn {
                     info = offline.play
-                    isCurrentSourceOffline = true
+                    activeEntryID = offline.metadata.id
+                    localDirectory = offline.directory
                     AppLog.info("player", "清晰度切换命中离线缓存", metadata: [
                         "aid": String(item.aid),
                         "cid": String(item.cid),
                         "qn": String(qn),
                     ])
                 } else {
+                    guard !offlineRoute else { throw OfflineDownloadError.message("没有可用的离线版本") }
                     info = try await fetchPlayUrl(for: item, qn: qn)
                 }
             } else {
@@ -1269,6 +1293,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         }
         guard !isPlaybackCompleted else { return }
         pauseForPlaybackCompletion()
+        if let localProgressKey { UserDefaults.standard.removeObject(forKey: localProgressKey) }
         playbackCompletionSignal &+= 1
     }
 
@@ -1435,7 +1460,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     func completeNativeFullscreenExit(shouldResumePlayback: Bool) {
-        guard !isClosing, shouldResumePlayback else { return }
+        guard !isClosing, !isPlaybackCompleted, shouldResumePlayback else { return }
         handle(.playbackIntentChanged(.play))
         armTransientPauseSuppression(for: .nativeFullscreenExit)
         suppressNextObservedPlaybackIntent(.pause)
@@ -1497,8 +1522,21 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     /// PiliPlus' `makeHeartBeat(type: .status / .completed)` cadence
     /// — that's how the cloud "history / 继续观看" works.
     private func startHeartbeatIfNeeded() {
-        guard !isCurrentSourceOffline else { return }
         guard let player, let item = player.currentItem, heartbeatSession == nil else { return }
+        if isCurrentSourceOffline {
+            guard localProgressObserver == nil else { return }
+            let key = progressKey
+            localProgressKey = key
+            localProgressPlayer = player
+            localProgressObserver = player.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 10, preferredTimescale: 1), queue: .main
+            ) { [weak player, weak item] time in
+                guard let player, let item, player.currentItem === item, time.seconds.isFinite,
+                      time.seconds > 0, player.rate > 0 else { return }
+                UserDefaults.standard.set(Int64(time.seconds * 1000), forKey: key)
+            }
+            return
+        }
         guard aid > 0, cid > 0, lastLoadedItem?.isPGC != true else { return }
         let interval = CMTime(seconds: 15, preferredTimescale: 1)
         let session = PlayerHeartbeatSession(
@@ -1548,6 +1586,16 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     /// and `deinit` so a stale closure can't keep firing on the next
     /// video.
     private func stopHeartbeat() {
+        if let transport = localProgressPlayer, let observer = localProgressObserver {
+            transport.removeTimeObserver(observer)
+            let seconds = transport.currentTime().seconds
+            if let key = localProgressKey, !isPlaybackCompleted, seconds.isFinite, seconds > 0 {
+                UserDefaults.standard.set(Int64(seconds * 1000), forKey: key)
+            }
+        }
+        localProgressObserver = nil
+        localProgressPlayer = nil
+        localProgressKey = nil
         // The final sample and tokens belong to the source that installed them,
         // never to whichever video the route currently selects.
         heartbeatSession?.finish()
@@ -1561,6 +1609,14 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             heartbeatEndObserverToken = nil
         }
         heartbeatPlayer = nil
+    }
+
+    private func rejectLocalSource() {
+        if let activeEntryID { rejectedEntries.insert(activeEntryID) }
+        activeEntryID = nil
+        localDirectory = nil
+        isCurrentSourceOffline = false
+        pageCache.clearPlaybackData()
     }
 
     private func loadOfflineSource(
@@ -1658,9 +1714,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                     ])
                     guard !self.isClosing, self.loadGeneration == generation else { return }
                     if self.isCurrentSourceOffline {
-                        self.errorText = detail
-                        self.isLoading = false
-                        self.refreshSystemMediaSession()
+                        self.rejectLocalSource()
+                        await self.reload(trigger: "local-item-failed")
                         return
                     }
                     await self.exportActiveDiagnostics(reason: "AVPlayerItem failed: \(detail)", generation: generation)
@@ -1753,7 +1808,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         let cacheVariant = playURLCacheVariant()
         if self.aid == aid,
            self.cid == cid,
-           let cached = pageCache.playURL(qn: qn, audioQn: audioQn, variant: cacheVariant) {
+           let cached = pageCache.playURL(qn: qn, audioQn: audioQn, variant: cacheVariant), !cached.url.hasPrefix("file://") {
             AppLog.debug("player", "命中播放页缓存的播放地址", metadata: [
                 "aid": String(aid),
                 "cid": String(cid),
@@ -1775,7 +1830,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         let cacheVariant = playURLCacheVariant()
         if self.aid == item.aid,
            self.cid == item.cid,
-           let cached = pageCache.playURL(qn: qn, audioQn: audioQn, variant: cacheVariant) {
+           let cached = pageCache.playURL(qn: qn, audioQn: audioQn, variant: cacheVariant), !cached.url.hasPrefix("file://") {
             AppLog.debug("player", "命中播放页缓存的 PGC 播放地址", metadata: [
                 "aid": String(item.aid),
                 "cid": String(item.cid),
@@ -1809,7 +1864,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     private func rememberActivePlayURL(_ info: PlayUrlDTO) {
-        if let interaction = info.interaction, interaction.graphVersion > 0 {
+        if !offlineRoute, let interaction = info.interaction, interaction.graphVersion > 0 {
             activeInteractiveInfo = interaction
             isInteractiveVideo = true
         }
@@ -1820,12 +1875,13 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             currentVideoSizeHint = CGSize(width: width, height: height)
         }
         isCurrentSourceOffline = info.url.hasPrefix("file://")
+        if !isCurrentSourceOffline { localDirectory = nil; activeEntryID = nil }
         availableSubtitles = info.subtitles
         viewPoints = info.viewPoints
     }
 
     private func configureInteractiveVideo() {
-        guard let player, let item = player.currentItem else { return }
+        guard !offlineRoute, let player, let item = player.currentItem else { return }
         if interactiveVideo.isTransitioning {
             interactiveVideo.replaceItemBinding(player: player, item: item)
             return
@@ -1844,7 +1900,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     func requireInteractiveVideo() {
-        guard !isClosing else { return }
+        guard !offlineRoute, !isClosing else { return }
         isInteractiveVideo = true
         sponsorBindingTask?.cancel(); sponsorBlock.detach()
         configureInteractiveVideo()
@@ -2105,6 +2161,10 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     private func normalizedQualities(from info: PlayUrlDTO) -> [(qn: Int64, label: String)] {
+        if offlineRoute, let item = lastLoadedItem {
+            let versions = OfflineDownloadService.shared.availableVersions(for: item).filter { !rejectedEntries.contains($0.id) }
+            return Set(versions.map(\.qn)).sorted(by: >).map { ($0, qualityLabel(for: $0)) }
+        }
         let pairs = zip(info.acceptQuality, info.acceptDescription)
             .map { (qn: $0.0, label: $0.1) }
         let merged = Dictionary(uniqueKeysWithValues: pairs.map { ($0.qn, $0.label) })
@@ -2181,6 +2241,13 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     private func normalizedAudioQualities(from info: PlayUrlDTO) -> [(qn: Int64, label: String)] {
+        if offlineRoute, let item = lastLoadedItem {
+            let versions = OfflineDownloadService.shared.availableVersions(for: item).filter {
+                $0.qn == info.quality && $0.audioQn > 0 && !rejectedEntries.contains($0.id)
+            }
+            return Set(versions.map(\.audioQn)).sorted { audioQualityRank($0) > audioQualityRank($1) }
+                .map { ($0, audioQualityLabel(for: $0)) }
+        }
         var merged: [Int64: String] = [:]
         for (index, qn) in info.acceptAudioQuality.enumerated() {
             let explicitLabel = index < info.acceptAudioDescription.count ? info.acceptAudioDescription[index] : ""
@@ -2250,11 +2317,14 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                 let offline = await OfflineDownloadService.shared.playbackSource(
                     for: item,
                     preferredQn: currentQn,
-                    audioQn: audioQn
+                    audioQn: audioQn,
+                    excluding: rejectedEntries
                 )
                 guard !Task.isCancelled, isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
                 if let offline, offline.metadata.qn == currentQn, offline.metadata.audioQn == audioQn {
                     info = offline.play
+                    activeEntryID = offline.metadata.id
+                    localDirectory = offline.directory
                     AppLog.info("player", "音质切换命中离线缓存", metadata: [
                         "aid": String(item.aid),
                         "cid": String(item.cid),
@@ -2262,6 +2332,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                         "audioQn": String(audioQn),
                     ])
                 } else {
+                    guard !offlineRoute else { throw OfflineDownloadError.message("没有可用的离线版本") }
                     info = try await fetchPlayUrl(for: item, qn: currentQn, audioQn: audioQn)
                 }
             } else {
@@ -2307,9 +2378,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private func applyPresentationMetadata(to playerItem: AVPlayerItem, for item: FeedItemDTO) {
         let title = item.title
         let author = item.author
-        let coverURL = BiliImageURL.resized(item.cover,
-                                            pointSize: CGSize(width: 320, height: 320),
-                                            quality: 90)
+        let coverURL = artwork(for: item)
         playerItem.externalMetadata = Self.makeExternalMetadata(title: title,
                                                                 author: author,
                                                                 artworkData: nil)
@@ -2366,7 +2435,8 @@ actor PlayerArtworkStore {
     private let cache = NSCache<NSURL, NSData>()
 
     func load(from urlString: String) async -> Data? {
-        guard let url = URL(string: urlString) else { return nil }
+        guard !urlString.isEmpty, let url = URL(string: urlString) else { return nil }
+        if url.isFileURL { return try? Data(contentsOf: url) }
         if let cached = cache.object(forKey: url as NSURL) {
             return cached as Data
         }
@@ -2587,7 +2657,7 @@ struct PlayerView: View {
     }
 
     private var mediaLoadKey: String {
-        "\(item.isPGC ? "pgc" : "ugc"):\(item.aid):\(item.bvid):\(item.cid):\(item.epID):\(item.linkSelection?.page ?? 0):\(item.linkSelection?.cid ?? 0):\(item.resumePositionMs ?? -1)"
+        "\(item.isPGC ? "pgc" : "ugc"):\(item.aid):\(item.bvid):\(item.cid):\(item.epID):\(item.linkSelection?.page ?? 0):\(item.linkSelection?.cid ?? 0):\(item.resumePositionMs ?? -1):\(offlineOnly):\(item.offlineEntryID ?? "")"
     }
 
     private func configurePictureInPicture() {
@@ -2641,8 +2711,7 @@ struct PlayerView: View {
     }
 
     private var canCollapsePlayerForDetailScroll: Bool {
-        !offlineOnly
-            && shouldMountDetailContent
+        shouldMountDetailContent
             && vm.isPausedForDetailCollapse
     }
 
@@ -2796,18 +2865,24 @@ struct PlayerView: View {
                 flashPlayerAction("已是最后一 P")
                 return
             }
+            guard let next = offlineOnly ? offlineService.cachedItem(candidate.item) : candidate.item else {
+                vm.pauseForPlaybackCompletion()
+                flashPlayerAction("下一集尚未缓存")
+                return
+            }
             vm.handle(.prepareAutoplayForMediaReplacement)
             nextPartCandidate = nil
-            openPlayer(candidate.item, mode: .replaceCurrent)
+            openPlayer(next, mode: .replaceCurrent)
             flashPlayerAction("自动播放 \(candidate.label)")
         }
     }
 
     private func openPlayer(_ item: FeedItemDTO, mode: DeepLinkRouter.OpenMode = .push) {
         if isInPlayerHostNavigation {
-            router.open(item, mode: mode)
+            if offlineOnly { router.openOffline(item, mode: mode) }
+            else { router.open(item, mode: mode) }
         } else {
-            rootNavigation.openPlayer(item, mode: mode)
+            rootNavigation.openPlayer(item, offlineOnly: offlineOnly, mode: mode)
         }
     }
 
@@ -2821,7 +2896,13 @@ struct PlayerView: View {
         guard !candidates.isEmpty else { return }
         subtitleLoadingID = track.id
         do {
-            let subtitleTrack = try await loadSubtitleTrack(from: candidates)
+            let subtitleTrack: SubtitleTrackDTO
+            if let directory = vm.localDirectory, let saved = await OfflineDetailStore.subtitle(track, directory: directory) {
+                subtitleTrack = saved
+            } else {
+                guard !offlineOnly else { throw OfflineDownloadError.message("本地未保存此字幕") }
+                subtitleTrack = try await loadSubtitleTrack(from: candidates)
+            }
             guard subtitleLoadingID == track.id else { return }
             selectedSubtitleID = track.id
             subtitleEnabled = true
@@ -2915,31 +2996,6 @@ struct PlayerView: View {
             guard vm.player === player, player.currentItem === playerItem, vm.currentCid == cid else { return }
             seekTo(seconds: seconds)
         }
-    }
-
-    private var offlineDetailPlaceholder: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .foregroundStyle(IbiliTheme.accent)
-                Text("离线播放")
-                    .font(.headline)
-                Spacer()
-            }
-            Text(item.title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(IbiliTheme.textPrimary)
-                .lineLimit(3)
-            if !item.author.isEmpty {
-                Text(item.author)
-                    .font(.caption)
-                    .foregroundStyle(IbiliTheme.textSecondary)
-                    .lineLimit(1)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(IbiliTheme.background)
     }
 
     private func playerPage(detailWidth: CGFloat, detailLeadingInset: CGFloat, bottomInset: CGFloat) -> some View {
@@ -3037,10 +3093,9 @@ struct PlayerView: View {
                         .clipped()
 
                         Group {
-                            if offlineOnly {
-                                offlineDetailPlaceholder
-                            } else if shouldMountDetailContent {
+                            if shouldMountDetailContent && (!offlineOnly || vm.localDirectory != nil) {
                                 VideoDetailContent(item: item,
+                                                   offlineDirectory: offlineOnly ? vm.localDirectory : nil,
                                                    currentCid: vm.currentCid,
                                                    currentSeasonID: vm.currentSeasonID,
                                                    currentEpisodeID: vm.currentEpisodeID,
@@ -3056,6 +3111,7 @@ struct PlayerView: View {
                                                },
                                                onInteractiveVideoDetected: { vm.requireInteractiveVideo() },
                                                onScrollOffsetChange: handleDetailScrollOffsetForPlayerCollapse)
+                                    .id(offlineOnly ? vm.localDirectory?.path : nil)
                                     .environment(\.playbackTextContext, playbackTextContext)
                                     .transition(.opacity)
                             } else {
@@ -3461,7 +3517,7 @@ struct PlayerView: View {
                 onSelectCompletionBehavior: { behavior in
                     selectCompletionBehavior(behavior)
                 },
-                onOpenOfflineDownload: {
+                onOpenOfflineDownload: offlineOnly || vm.isCurrentSourceOffline ? nil : {
                     presentPlayerSheet(.offlineDownload, logMessage: "打开离线缓存")
                 },
                 onOpenDanmakuStyle: {
@@ -3494,7 +3550,8 @@ struct PlayerView: View {
     }
 
     private func saveCurrentCover() {
-        let cover = (vm.currentFeedItem ?? item).cover
+        let cover = offlineOnly ? vm.localDirectory?.appendingPathComponent("cover.image").absoluteString ?? ""
+                                : (vm.currentFeedItem ?? item).cover
         logPlayerMenu("保存封面任务开始", metadata: [
             "coverEmpty": String(cover.isEmpty),
             "cover": cover,
@@ -3751,7 +3808,7 @@ struct PlayerView: View {
     }
 
     private func usesSegmentedDanmaku(_ item: FeedItemDTO) -> Bool {
-        !item.isPGC && item.durationSec >= Self.longDanmakuDurationThresholdSec
+        !offlineOnly && !item.isPGC && item.durationSec >= Self.longDanmakuDurationThresholdSec
     }
 
     private func configureDanmakuSegmentObserver(for player: AVPlayer) {

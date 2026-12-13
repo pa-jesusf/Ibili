@@ -12,6 +12,8 @@ struct VideoActionRow: View {
     let stat: VideoStatDTO
     @ObservedObject var interaction: VideoInteractionService
 
+    var readOnly = false
+
     @State private var coinDialog = false
     @State private var folderSheet = false
 
@@ -26,6 +28,7 @@ struct VideoActionRow: View {
                 action: { interaction.toggleLike(aid: aid) },
                 onLongPress: { interaction.triple(aid: aid) }
             )
+            .disabled(readOnly)
             StatPair(
                 systemName: "bitcoinsign.circle",
                 activeSystemName: "bitcoinsign.circle.fill",
@@ -36,6 +39,7 @@ struct VideoActionRow: View {
                     if !interaction.state.coined { coinDialog = true }
                 }
             )
+            .disabled(readOnly)
             StatPair(
                 systemName: "star",
                 activeSystemName: "star.fill",
@@ -57,6 +61,7 @@ struct VideoActionRow: View {
                     folderSheet = true
                 }
             )
+            .disabled(readOnly)
             StatPair(
                 systemName: "square.and.arrow.up",
                 activeSystemName: "square.and.arrow.up.fill",
@@ -71,6 +76,7 @@ struct VideoActionRow: View {
                 isActive: interaction.state.inWatchLater,
                 action: { interaction.toggleWatchLater(aid: aid) }
             )
+            .disabled(readOnly)
         }
         .confirmationDialog("投币", isPresented: $coinDialog, titleVisibility: .visible) {
             Button("投 1 币") {

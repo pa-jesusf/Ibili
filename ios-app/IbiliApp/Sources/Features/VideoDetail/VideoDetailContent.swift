@@ -15,6 +15,9 @@ import UIKit
 /// 7. Segmented tabs: 简介 / 评论 / 相关
 struct VideoDetailContent: View {
     let item: FeedItemDTO
+    private let offlineDirectory: URL?
+    @State private var didReadSnapshot = false
+    @State private var offlineImages: [String: URL] = [:]
     let currentCid: Int64
     let currentSeasonID: Int64
     let currentEpisodeID: Int64
@@ -56,6 +59,7 @@ struct VideoDetailContent: View {
     private static let metadataRefreshCooldown: TimeInterval = 12
 
     init(item: FeedItemDTO,
+         offlineDirectory: URL? = nil,
          currentCid: Int64 = 0,
          currentSeasonID: Int64 = 0,
          currentEpisodeID: Int64 = 0,
@@ -70,11 +74,12 @@ struct VideoDetailContent: View {
          onInteractiveVideoDetected: (() -> Void)? = nil,
          onScrollOffsetChange: ((CGFloat) -> Void)? = nil) {
         self.item = item
+        self.offlineDirectory = offlineDirectory
         self.currentCid = currentCid
         self.currentSeasonID = currentSeasonID
         self.currentEpisodeID = currentEpisodeID
         self.commentTarget = commentTarget
-        let initialTab: Tab = commentTarget == nil ? .intro : .replies
+        let initialTab: Tab = offlineDirectory != nil || commentTarget == nil ? .intro : .replies
         self._tab = State(initialValue: initialTab)
         self._mountedTabs = State(initialValue: [initialTab])
         self._vm = ObservedObject(wrappedValue: detailViewModel)
@@ -166,7 +171,21 @@ struct VideoDetailContent: View {
                 tab = tabs.first ?? .intro
             }
         }
-        .task(id: "\(item.isPGC ? "pgc" : "ugc"):\(item.aid):\(item.bvid):\(item.epID):\(currentSeasonID):\(currentEpisodeID)") {
+        .task(id: "\(item.isPGC ? "pgc" : "ugc"):\(item.aid):\(item.bvid):\(item.epID):\(currentSeasonID):\(currentEpisodeID):\(offlineDirectory?.path ?? "")") {
+            if let directory = offlineDirectory {
+                guard !didReadSnapshot else { return }
+                vm.prepareOffline(item)
+                pgcSeason = nil
+                pgcErrorText = nil
+                offlineImages = [:]
+                if let snapshot = await OfflineDetailStore.load(directory), !Task.isCancelled {
+                    applySnapshot(snapshot, directory: directory)
+                }
+                guard !Task.isCancelled else { return }
+                didReadSnapshot = true
+                if tab == .related { await vm.loadRelatedIfNeeded() }
+                return
+            }
             if item.isPGC {
                 interaction.reset(stat: VideoStatDTO(
                     view: item.play,
@@ -231,7 +250,7 @@ struct VideoDetailContent: View {
         .animation(.easeInOut(duration: 0.2), value: toast)
         .onAppear {
             publishNextPartCandidate()
-            if vm.view?.isInteractive == true { onInteractiveVideoDetected?() }
+            if offlineDirectory == nil, vm.view?.isInteractive == true { onInteractiveVideoDetected?() }
         }
         .onDisappear {
             onNextPartCandidateChange?(nil)
@@ -240,7 +259,7 @@ struct VideoDetailContent: View {
             publishNextPartCandidate()
         }
         .onChange(of: vm.view?.isInteractive) { value in
-            if value == true { onInteractiveVideoDetected?() }
+            if offlineDirectory == nil, value == true { onInteractiveVideoDetected?() }
         }
     }
 
@@ -399,20 +418,32 @@ struct VideoDetailContent: View {
         if targetTab == .replies {
             commentCollectionContent(bottomContentInset: bottomContentInset)
         } else if targetTab == .related, !item.isPGC {
-            RelatedVideoList(
-                items: vm.related,
-                isLoading: vm.isLoading || vm.isLoadingMoreRelated,
-                isEnd: vm.relatedIsEnd,
-                scrollToTopSignal: relatedScrollToTopSignal,
-                bottomContentInset: bottomContentInset,
-                onScrollOffsetChange: handleDetailScrollOffsetChange,
-                onTap: { feedItem in
-                    openPlayer(feedItem)
-                },
-                onReachEnd: {
-                    Task { await vm.loadMoreRelated() }
+            if let failure = vm.relatedError, vm.related.isEmpty {
+                VStack(spacing: 12) {
+                    emptyState(title: "相关视频加载失败", symbol: "wifi.exclamationmark", message: failure)
+                    Button("重试") { Task { await vm.loadRelatedIfNeeded() } }
+                        .buttonStyle(.bordered)
                 }
-            )
+            } else {
+                RelatedVideoList(
+                    items: vm.related,
+                    isLoading: vm.isLoading || vm.loadingRelated || vm.isLoadingMoreRelated,
+                    isEnd: vm.relatedIsEnd,
+                    scrollToTopSignal: relatedScrollToTopSignal,
+                    bottomContentInset: bottomContentInset,
+                    onScrollOffsetChange: handleDetailScrollOffsetChange,
+                    onTap: { feedItem in
+                        openPlayer(feedItem)
+                    },
+                    onReachEnd: {
+                        guard tab == .related else { return }
+                        Task { await vm.loadMoreRelated() }
+                    }
+                )
+                .task(id: offlineDirectory) {
+                    if offlineDirectory != nil && tab == .related { await vm.loadRelatedIfNeeded() }
+                }
+            }
         } else if #available(iOS 18.0, *) {
             ScrollView {
                 InterruptibleScrollCapture(context: scrollContexts.context(for: targetTab))
@@ -499,8 +530,10 @@ struct VideoDetailContent: View {
             } else {
                 await commentListViewModel.refresh(oid: commentOID)
             }
-        case .intro, .related:
+        case .intro:
             await refreshMetadata()
+        case .related:
+            await vm.loadRelatedIfNeeded()
         }
     }
 
@@ -511,6 +544,7 @@ struct VideoDetailContent: View {
                 switch targetTab {
                 case .intro:
                     introBody
+                        .environment(\.offlineDetailImages, offlineDirectory == nil ? nil : offlineImages)
                 case .replies:
                     if item.isPGC {
                         CommentListView(
@@ -555,13 +589,24 @@ struct VideoDetailContent: View {
             VideoIntroSection(
                 title: vm.view?.title ?? item.title,
                 stat: item.isPGC
-                    ? VideoStatDTO(view: item.play, danmaku: item.danmaku, reply: 0, favorite: 0, coin: 0, share: 0, like: 0)
+                    ? VideoStatDTO(view: pgcSeason?.stat.view ?? item.play, danmaku: pgcSeason?.stat.danmaku ?? item.danmaku,
+                                   reply: pgcSeason?.stat.reply ?? 0, favorite: pgcSeason?.stat.favorite ?? 0,
+                                   coin: pgcSeason?.stat.coin ?? 0, share: pgcSeason?.stat.share ?? 0, like: pgcSeason?.stat.like ?? 0)
                     : vm.view?.stat,
-                pubdate: vm.view?.pubdate ?? 0,
+                pubdate: vm.view?.pubdate ?? pgcSeason?.episodes.first { $0.epID == effectivePgcEpisodeID }?.pubTime ?? item.pubdate,
                 aid: vm.view?.aid ?? item.aid,
                 bvid: vm.view?.bvid ?? item.bvid
             )
             .padding(.horizontal, 16)
+
+            if offlineDirectory != nil, didReadSnapshot, vm.view == nil, pgcSeason == nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !item.author.isEmpty { Text(item.author).font(.subheadline) }
+                    Button("联网补全简介") { Task { await refreshMetadata() } }
+                        .disabled(isRefreshingMetadata)
+                }
+                .padding(.horizontal, 16)
+            }
 
             if !item.isPGC, let stat = vm.view?.stat {
                 if interaction.isHydrating {
@@ -575,14 +620,15 @@ struct VideoDetailContent: View {
                         bvid: vm.view?.bvid ?? item.bvid,
                         title: vm.view?.title ?? item.title,
                         stat: stat,
-                        interaction: interaction
+                        interaction: interaction,
+                        readOnly: offlineDirectory != nil
                     )
                     .padding(.horizontal, 8)
                 }
             }
 
             if !item.isPGC, let owner = vm.view?.owner {
-                UploaderCardView(owner: owner, interaction: interaction)
+                UploaderCardView(owner: owner, interaction: interaction, offline: offlineDirectory != nil)
                     .padding(.horizontal, 16)
             }
 
@@ -699,7 +745,24 @@ struct VideoDetailContent: View {
         }
     }
 
+    private func applySnapshot(_ snapshot: OfflineDetailSnapshot, directory: URL) {
+        vm.showSnapshot(snapshot.video)
+        pgcSeason = snapshot.season
+        offlineImages = snapshot.images(in: directory)
+        if let stat = vm.view?.stat { interaction.reset(stat: stat) }
+    }
+
     private func refreshMetadata(trigger: String = "pull-to-refresh") async {
+        if let directory = offlineDirectory {
+            guard !isRefreshingMetadata else { return }
+            isRefreshingMetadata = true
+            defer { isRefreshingMetadata = false }
+            let snapshot = await OfflineDetailStore.capture(item: item, directory: directory, subtitles: [], force: true)
+            guard !Task.isCancelled else { return }
+            if let snapshot { applySnapshot(snapshot, directory: directory) }
+            else { showOfflineNotice("简介更新失败，请检查网络") }
+            return
+        }
         if item.isPGC {
             await loadPgcSeasonIfNeeded(force: true)
             await commentListViewModel.refresh(oid: pgcCommentOID, kind: pgcCommentKind)
@@ -736,7 +799,24 @@ struct VideoDetailContent: View {
         _ = await (hydrateTask, commentsTask)
     }
 
+    private func showOfflineNotice(_ message: String) {
+        toast = message
+        toastWork?.cancel()
+        let clear = DispatchWorkItem { toast = nil }
+        toastWork = clear
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: clear)
+    }
+
     private func openPlayer(_ item: FeedItemDTO, mode: DeepLinkRouter.OpenMode = .push) {
+        if offlineDirectory != nil, case .replaceCurrent = mode {
+            guard let local = OfflineDownloadService.shared.cachedItem(item) else {
+                showOfflineNotice("这一集尚未缓存")
+                return
+            }
+            if isInPlayerHostNavigation { router.openOffline(local, mode: mode) }
+            else { rootNavigation.openPlayer(local, offlineOnly: true, mode: mode) }
+            return
+        }
         if isInPlayerHostNavigation {
             router.open(item, mode: mode)
         } else {
@@ -812,7 +892,7 @@ struct VideoDetailContent: View {
         detailScrollOffset = clampedOffset
         onScrollOffsetChange?(newValue)
 
-        guard tab == .intro else {
+        guard offlineDirectory == nil, tab == .intro else {
             if clampedOffset <= Self.upwardRefreshResetOffset {
                 didTriggerUpwardRefreshSinceTop = false
             }

@@ -130,7 +130,19 @@ private final class RemoteImageLoader: ObservableObject {
 /// Cover image with caching + retry. Replaces the previous `AsyncImage` based
 /// implementation, which would silently drop loads when a cell scrolled off
 /// before the request completed.
+private struct OfflineDetailImagesKey: EnvironmentKey {
+    static let defaultValue: [String: URL]? = nil
+}
+
+extension EnvironmentValues {
+    var offlineDetailImages: [String: URL]? {
+        get { self[OfflineDetailImagesKey.self] }
+        set { self[OfflineDetailImagesKey.self] = newValue }
+    }
+}
+
 struct RemoteImage: View {
+    @Environment(\.offlineDetailImages) private var localImages
     let url: String
     var contentMode: ContentMode = .fill
     var targetPointSize: CGSize? = nil
@@ -139,6 +151,7 @@ struct RemoteImage: View {
     @StateObject private var loader = RemoteImageLoader()
 
     private var resolvedURL: URL? {
+        if let localImages { return localImages[url] }
         let s = targetPointSize.map { BiliImageURL.resized(url, pointSize: $0, quality: quality) } ?? url
         return URL(string: s)
     }

@@ -72,6 +72,11 @@ final class ImagePipeline {
     }
 
     private static func load(_ key: ImageRequestKey) async -> UIImage? {
+        if key.url.isFileURL {
+            return try? await BlockingWorkQueue.images.run {
+                downsampleData(try Data(contentsOf: key.url), maxPixelDimension: key.pixels)
+            }
+        }
         if let image = try? await BlockingWorkQueue.images.run(priority: .utility, {
             ImageDiskCache.shared.read(key.url).flatMap { downsampleData($0, maxPixelDimension: key.pixels) }
         }) { return image }

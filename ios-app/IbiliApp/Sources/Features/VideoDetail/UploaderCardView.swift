@@ -11,6 +11,7 @@ import SwiftUI
 struct UploaderCardView: View {
     let owner: VideoOwnerDTO
     @ObservedObject var interaction: VideoInteractionService
+    var offline = false
     @StateObject private var loader = UploaderCardLoader()
     @Environment(\.rootContentNavigation) private var rootNavigation
 
@@ -24,26 +25,28 @@ struct UploaderCardView: View {
             .buttonStyle(.plain)
             .disabled(owner.mid <= 0)
 
-            Button {
-                interaction.toggleFollow(fid: owner.mid)
-            } label: {
-                Text(interaction.state.followed ? "已关注" : "关注")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(interaction.state.followed ? IbiliTheme.textSecondary : .white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule().fill(interaction.state.followed ? IbiliTheme.surface : IbiliTheme.accent)
-                    )
+            if !offline {
+                Button {
+                    interaction.toggleFollow(fid: owner.mid)
+                } label: {
+                    Text(interaction.state.followed ? "已关注" : "关注")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(interaction.state.followed ? IbiliTheme.textSecondary : .white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule().fill(interaction.state.followed ? IbiliTheme.surface : IbiliTheme.accent)
+                        )
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous).fill(IbiliTheme.surface)
         )
         .task(id: owner.mid) {
-            await loader.load(mid: owner.mid)
+            if !offline { await loader.load(mid: owner.mid) }
         }
     }
 
@@ -67,6 +70,7 @@ struct UploaderCardView: View {
     }
 
     private var subtitle: String {
+        if offline { return "UP 主" }
         guard let card = loader.card else { return "—" }
         return "\(BiliFormat.compactCount(card.follower)) 粉丝"
     }
@@ -101,14 +105,7 @@ private struct BiliAvatar: View {
     let size: CGFloat
 
     var body: some View {
-        AsyncImage(url: URL(string: BiliImageURL.resized(url, pointSize: CGSize(width: size, height: size), quality: 75))) { phase in
-            switch phase {
-            case .success(let image):
-                image.resizable().scaledToFill()
-            default:
-                Circle().fill(IbiliTheme.surface)
-            }
-        }
+        RemoteImage(url: url, targetPointSize: CGSize(width: size, height: size), quality: 75)
         .frame(width: size, height: size)
         .clipShape(Circle())
         .overlay(Circle().stroke(.white.opacity(0.2), lineWidth: 0.5))

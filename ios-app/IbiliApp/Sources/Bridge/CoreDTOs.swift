@@ -117,6 +117,8 @@ public struct FeedItemDTO: Codable, Identifiable, Hashable {
     public let resumePositionMs: Int64?
     public let dimension: VideoDimensionDTO?
     public let linkSelection: VideoLinkSelection?
+    // Navigation-only identity. Never populated from feed or deep-link input.
+    var offlineEntryID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case aid, bvid, cid, title, cover, author, play, danmaku, pubdate
@@ -697,11 +699,11 @@ public struct VideoViewPointDTO: Codable, Identifiable, Hashable {
     }
 }
 
-public struct SubtitleTrackDTO: Hashable {
+public struct SubtitleTrackDTO: Codable, Hashable {
     public let items: [SubtitleCueDTO]
 }
 
-public struct SubtitleCueDTO: Hashable, Identifiable {
+public struct SubtitleCueDTO: Codable, Hashable, Identifiable {
     public var id: String { "\(fromSec)-\(toSec)-\(content)" }
     public let fromSec: Double
     public let toSec: Double
@@ -1062,7 +1064,7 @@ public struct SearchPgcPageDTO: Decodable {
     }
 }
 
-public struct PgcEpisodeDTO: Decodable, Hashable, Identifiable {
+public struct PgcEpisodeDTO: Codable, Hashable, Identifiable {
     public var id: Int64 { epID }
     public let epID: Int64
     public let aid: Int64
@@ -1084,7 +1086,7 @@ public struct PgcEpisodeDTO: Decodable, Hashable, Identifiable {
     }
 }
 
-public struct PgcStatDTO: Decodable, Hashable {
+public struct PgcStatDTO: Codable, Hashable {
     public let view: Int64
     public let danmaku: Int64
     public let reply: Int64
@@ -1094,7 +1096,7 @@ public struct PgcStatDTO: Decodable, Hashable {
     public let like: Int64
 }
 
-public struct PgcSeasonDTO: Decodable, Hashable {
+public struct PgcSeasonDTO: Codable, Hashable {
     public let seasonID: Int64
     public let mediaID: Int64
     public let title: String
@@ -1214,7 +1216,7 @@ public struct ArticleRichNodeDTO: Decodable, Hashable, Identifiable {
 
 // MARK: - Video detail (full view)
 
-public struct VideoStatDTO: Decodable, Hashable {
+public struct VideoStatDTO: Codable, Hashable {
     public let view: Int64
     public let danmaku: Int64
     public let reply: Int64
@@ -1224,13 +1226,13 @@ public struct VideoStatDTO: Decodable, Hashable {
     public let like: Int64
 }
 
-public struct VideoOwnerDTO: Decodable, Hashable {
+public struct VideoOwnerDTO: Codable, Hashable {
     public let mid: Int64
     public let name: String
     public let face: String
 }
 
-public struct VideoPageDTO: Decodable, Hashable, Identifiable {
+public struct VideoPageDTO: Codable, Hashable, Identifiable {
     public var id: Int64 { cid }
     public let cid: Int64
     public let page: Int32
@@ -1245,7 +1247,7 @@ public struct VideoPageDTO: Decodable, Hashable, Identifiable {
     }
 }
 
-public struct VideoDescNodeDTO: Decodable, Hashable {
+public struct VideoDescNodeDTO: Codable, Hashable {
     /// 1 = plain text, 2 = at-user.
     public let kind: Int32
     public let rawText: String
@@ -1257,12 +1259,12 @@ public struct VideoDescNodeDTO: Decodable, Hashable {
     }
 }
 
-public struct VideoHonorDTO: Decodable, Hashable {
+public struct VideoHonorDTO: Codable, Hashable {
     public let kind: Int32
     public let desc: String
 }
 
-public struct UgcSeasonEpisodeDTO: Decodable, Hashable, Identifiable {
+public struct UgcSeasonEpisodeDTO: Codable, Hashable, Identifiable {
     public var id: Int64 { aid }
     public let episodeId: Int64
     public let aid: Int64
@@ -1278,13 +1280,13 @@ public struct UgcSeasonEpisodeDTO: Decodable, Hashable, Identifiable {
     }
 }
 
-public struct UgcSeasonSectionDTO: Decodable, Hashable, Identifiable {
+public struct UgcSeasonSectionDTO: Codable, Hashable, Identifiable {
     public let id: Int64
     public let title: String
     public let episodes: [UgcSeasonEpisodeDTO]
 }
 
-public struct UgcSeasonDTO: Decodable, Hashable, Identifiable {
+public struct UgcSeasonDTO: Codable, Hashable, Identifiable {
     public let id: Int64
     public let title: String
     public let cover: String
@@ -1298,7 +1300,7 @@ public struct UgcSeasonDTO: Decodable, Hashable, Identifiable {
     }
 }
 
-public struct VideoViewDTO: Decodable, Hashable {
+public struct VideoViewDTO: Codable, Hashable {
     public var isInteractive: Bool? = nil
     public let aid: Int64
     public let bvid: String

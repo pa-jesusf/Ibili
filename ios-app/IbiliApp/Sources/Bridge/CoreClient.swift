@@ -511,7 +511,7 @@ public final class CoreClient: @unchecked Sendable {
         return try call("danmaku.segment", args: A(cid: cid, segment_index: segmentIndex), decoding: DanmakuTrackDTO.self)
     }
 
-    public func subtitleTrack(from urlString: String) async throws -> SubtitleTrackDTO {
+    public func subtitleTrack(from urlString: String, timeout: TimeInterval = 60) async throws -> SubtitleTrackDTO {
         var resolved = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         if resolved.hasPrefix("//") {
             resolved = "https:" + resolved
@@ -521,7 +521,7 @@ public final class CoreClient: @unchecked Sendable {
         guard let url = URL(string: resolved), !resolved.isEmpty else {
             return SubtitleTrackDTO(items: [])
         }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         for (key, value) in BiliHTTP.headers {
             request.setValue(value, forHTTPHeaderField: key)
         }

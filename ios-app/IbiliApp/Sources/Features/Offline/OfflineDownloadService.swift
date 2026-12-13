@@ -210,6 +210,10 @@ final class OfflineDownloadService: ObservableObject {
         return library[metadata.id]?.videoURL
     }
 
+    func coverURL(for metadata: OfflineDownloadMetadata) -> URL? {
+        library[metadata.id]?.coverURL
+    }
+
     func directoryURL(for metadata: OfflineDownloadMetadata) -> URL? {
         library[metadata.id]?.directory
     }
@@ -220,43 +224,54 @@ final class OfflineDownloadService: ObservableObject {
             .compactMap { library[$0.id]?.directory }
     }
 
-    func playbackSource(for item: FeedItemDTO, preferredQn: Int64 = 0, audioQn: Int64 = 0) async -> OfflinePlaybackSource? {
+    func hasCachedMedia(_ item: FeedItemDTO) -> Bool {
+        entries.contains { $0.matches(item) && library[$0.id]?.index != nil }
+    }
+
+    func cachedItem(_ item: FeedItemDTO) -> FeedItemDTO? {
+        entries.first { $0.matches(item) && library[$0.id]?.index != nil }?.feedItem
+    }
+
+    func resolveLocalLink(_ item: FeedItemDTO) async -> FeedItemDTO? {
         await reloadTask?.value
-        let matches = entries.filter { metadata in
-            guard metadata.status == .completed else { return false }
-            guard metadata.cid == item.cid else { return false }
-            if item.isPGC || metadata.sourceType == "pgc" {
-                if item.epID > 0, metadata.epID > 0, item.epID != metadata.epID { return false }
-                if item.seasonID > 0, metadata.seasonID > 0, item.seasonID != metadata.seasonID { return false }
-            } else if item.aid > 0, metadata.aid > 0, item.aid != metadata.aid {
-                return false
-            }
-            return true
+        let directories = entries.filter {
+            $0.status == .completed && $0.sourceType == "ugc" &&
+                (item.aid > 0 && item.aid == $0.aid || !item.bvid.isEmpty && item.bvid == $0.bvid)
+        }.compactMap { library[$0.id]?.directory }
+        for directory in directories {
+            guard let video = await OfflineDetailStore.load(directory)?.video,
+                  let resolved = try? VideoLinkRequest.resolve(item, using: video),
+                  hasCachedMedia(resolved) else { continue }
+            return resolved
         }
-        guard let metadata = bestPlaybackMetadata(
-            from: matches,
-            preferredQn: preferredQn,
-            audioQn: audioQn
-        ),
-              let record = library[metadata.id],
-              let index = record.index else {
-            return nil
+        return nil
+    }
+
+    func availableVersions(for item: FeedItemDTO) -> [OfflineDownloadMetadata] {
+        entries.filter { $0.matches(item) && library[$0.id]?.index != nil }
+    }
+
+    func playbackSource(for item: FeedItemDTO, preferredQn: Int64 = 0, audioQn: Int64 = 0,
+                        excluding: Set<String> = [], exactEntry: Bool = false) async -> OfflinePlaybackSource? {
+        await reloadTask?.value
+        var matches = availableVersions(for: item).filter { !excluding.contains($0.id) }
+        while !matches.isEmpty && !Task.isCancelled {
+            let requested = exactEntry ? matches.first { $0.id == item.offlineEntryID } : nil
+            guard let metadata = requested ?? bestPlaybackMetadata(from: matches, preferredQn: preferredQn, audioQn: audioQn)
+            else { return nil }
+            matches.removeAll { $0.id == metadata.id }
+            guard let record = library[metadata.id], let index = record.index else { continue }
+            let revision = entryRevisions[metadata.id]
+            let valid = try? await BlockingWorkQueue.files.run { record.validFiles() }
+            guard valid == true, revision == entryRevisions[metadata.id], !Task.isCancelled else { continue }
+            let directory = record.directory
+            let play = index.play.replacingLocalMediaURLs(
+                videoURL: directory.appendingPathComponent(index.videoFileName),
+                audioURL: index.audioFileName.map { directory.appendingPathComponent($0) }
+            )
+            return OfflinePlaybackSource(metadata: metadata, directory: directory, play: play)
         }
-        let revision = entryRevisions[metadata.id]
-        let directory = record.directory
-        let videoURL = directory.appendingPathComponent(index.videoFileName)
-        let audioURL = index.audioFileName.map { directory.appendingPathComponent($0) }
-        let exists = try? await BlockingWorkQueue.files.run {
-            FileManager.default.fileExists(atPath: videoURL.path)
-                && (audioURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? true)
-        }
-        guard exists == true, revision == entryRevisions[metadata.id], !Task.isCancelled else { return nil }
-        var play = index.play
-        play = play.replacingLocalMediaURLs(
-            videoURL: videoURL,
-            audioURL: audioURL
-        )
-        return OfflinePlaybackSource(metadata: metadata, directory: directory, play: play)
+        return nil
     }
 
     func danmakuItems(for item: FeedItemDTO) async -> [DanmakuItemDTO]? {
@@ -276,7 +291,9 @@ final class OfflineDownloadService: ObservableObject {
         guard let url = URL(string: urlString) else {
             throw OfflineDownloadError.message("封面地址无效")
         }
-        let (data, _) = try await URLSession.shared.data(from: url)
+        let data: Data
+        if url.isFileURL { data = try await BlockingWorkQueue.files.run { try Data(contentsOf: url) } }
+        else { data = try await URLSession.shared.data(from: url).0 }
         guard let image = UIImage(data: data) else {
             throw OfflineDownloadError.message("封面解码失败")
         }
@@ -361,6 +378,8 @@ final class OfflineDownloadService: ObservableObject {
             upsert(metadata)
             writeMetadata(metadata, to: directory)
 
+            let subtitles = offline.play.subtitles
+            async let snapshot = OfflineDetailStore.capture(item: request.item, directory: directory, subtitles: subtitles)
             let danmakuMetadata = metadata
             async let danmakuResult: Void = saveDanmaku(metadata: danmakuMetadata, directory: directory)
             let id = metadata.id
@@ -406,6 +425,8 @@ final class OfflineDownloadService: ObservableObject {
             metadata.updatedAt = Date()
             upsert(metadata)
             writeMetadata(metadata, to: directory)
+            metadata.videoBytes = try files[0].resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
+            metadata.audioBytes = try files.dropFirst().first?.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init)
             try replaceDownloadedFile(at: files[0], to: directory.appendingPathComponent(videoFileName))
             if let audioFileName {
                 try replaceDownloadedFile(at: files[1], to: directory.appendingPathComponent(audioFileName))
@@ -429,6 +450,7 @@ final class OfflineDownloadService: ObservableObject {
             )
             try writeIndex(index, to: directory)
 
+            _ = await snapshot
             _ = try? await danmakuResult
             try Task.checkCancellation()
             if let latest = entries.first(where: { $0.id == metadata.id }) {
@@ -563,9 +585,11 @@ final class OfflineDownloadService: ObservableObject {
             try data.write(to: directory.appendingPathComponent(metadataFileName), options: [.atomic])
             let standalone = metadata.storageMode != "bilibili_dash" && metadata.audioFileName?.isEmpty != false
             let video = directory.appendingPathComponent(metadata.videoFileName)
+            let cover = directory.appendingPathComponent("cover.image")
             library[metadata.id] = OfflineLibraryRecord(metadata: metadata, directory: directory,
                 index: library[metadata.id]?.index,
                 videoURL: standalone && metadata.status == .completed ? video : nil,
+                coverURL: metadata.status == .completed && fileManager.fileExists(atPath: cover.path) ? cover : nil,
                 allDirectories: library[metadata.id]?.allDirectories ?? [directory])
         } catch {
             AppLog.error("offline", "写入离线 metadata 失败", error: error, metadata: ["id": metadata.id])
@@ -765,6 +789,7 @@ struct OfflineCacheListView: View {
                                 entry: entry,
                                 videoURL: service.videoURL(for: entry),
                                 directoryURL: service.directoryURL(for: entry),
+                                coverURL: service.coverURL(for: entry),
                                 onOpen: { url in previewURL = url },
                                 onPlay: {
                                     if prefersSplitRootSelection {
@@ -842,6 +867,7 @@ private struct OfflineCacheRow: View {
     let entry: OfflineDownloadMetadata
     let videoURL: URL?
     let directoryURL: URL?
+    let coverURL: URL?
     let onOpen: (URL) -> Void
     let onPlay: () -> Void
     let onPause: () -> Void
@@ -858,6 +884,7 @@ private struct OfflineCacheRow: View {
                                 contentMode: .fill,
                                 targetPointSize: CGSize(width: 240, height: 150),
                                 quality: 75)
+                        .environment(\.offlineDetailImages, coverURL.map { [entry.cover: $0] })
                         .frame(width: 110, height: 68)
                         .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -990,7 +1017,7 @@ private struct OfflineCacheRow: View {
 
 private extension OfflineDownloadMetadata {
     var feedItem: FeedItemDTO {
-        FeedItemDTO(
+        var item = FeedItemDTO(
             aid: aid,
             bvid: bvid,
             cid: cid,
@@ -1004,6 +1031,8 @@ private extension OfflineDownloadMetadata {
             seasonID: seasonID,
             isPGC: sourceType == "pgc"
         )
+        item.offlineEntryID = id
+        return item
     }
 }
 

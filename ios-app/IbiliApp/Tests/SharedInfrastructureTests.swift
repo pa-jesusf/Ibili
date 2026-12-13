@@ -130,6 +130,34 @@ final class SharedInfrastructureTests: XCTestCase {
         XCTAssertEqual(record.metadata.title, "new")
         XCTAssertEqual(record.allDirectories.count, 2)
         XCTAssertNotNil(record.videoURL)
+        let item = FeedItemDTO(aid: 1, bvid: "BV1fk4y1E7r3", cid: 10, title: "", cover: "",
+                               author: "", durationSec: 0, play: 0, danmaku: 0)
+        XCTAssertTrue(record.metadata.matches(item))
+        var candidate = record
+        candidate.metadata.cid = 11
+        XCTAssertFalse(candidate.metadata.matches(item))
+        candidate.metadata.cid = 10
+        candidate.metadata.bvid = "BV1fk4y1E7r4"
+        XCTAssertFalse(candidate.metadata.matches(item))
+        candidate.metadata = record.metadata
+        candidate.metadata.sourceType = "pgc"
+        XCTAssertFalse(candidate.metadata.matches(item))
+        candidate.metadata = record.metadata
+        XCTAssertFalse(candidate.validFiles(), "Missing playback index")
+        let json = #"{"url":"https://example.com/video","format":"mp4","stream_type":"mp4","quality":80,"duration_ms":10000}"#
+        let play = try JSONDecoder().decode(PlayUrlDTO.self, from: Data(json.utf8))
+        candidate.index = OfflineMediaIndex(schemaVersion: 1, storageMode: "bilibili_single",
+            sourceType: "ugc", aid: 1, bvid: item.bvid, cid: item.cid, epID: 0, seasonID: 0,
+            title: "", author: "", generatedAt: Date(), play: play, videoFileName: "video.mp4",
+            audioFileName: nil, danmakuFileName: "danmaku.json")
+        XCTAssertTrue(candidate.validFiles(), "Legacy entries have no expected byte count")
+        candidate.metadata.videoBytes = 2
+        XCTAssertFalse(candidate.validFiles(), "Truncated file")
+        let videoURL = try XCTUnwrap(record.videoURL)
+        try Data([1, 2]).write(to: videoURL)
+        XCTAssertTrue(candidate.validFiles())
+        try FileManager.default.removeItem(at: videoURL)
+        XCTAssertFalse(candidate.validFiles())
         for directory in record.allDirectories { try FileManager.default.removeItem(at: directory) }
         XCTAssertTrue(try OfflineLibraryIndex.scan(root).isEmpty)
     }
@@ -141,6 +169,28 @@ final class VideoDetailRepositoryTests: XCTestCase {
         let json = #"{"aid":1,"bvid":"BV1fk4y1E7r3","cid":10,"title":"\#(title)","cover":"","desc":"","desc_v2":[],"duration_sec":10,"pubdate":0,"ctime":0,"videos":1,"stat":{"view":0,"danmaku":0,"reply":0,"favorite":0,"coin":0,"share":0,"like":0},"owner":{"mid":1,"name":"","face":""},"pages":[],"tags":[],"honor":[],"redirect_url":""}"#
         return try JSONDecoder().decode(VideoViewDTO.self, from: Data(json.utf8))
     }
+    func testOfflineDetailRoundTripResolvesOnlyMatchingVideoAndPage() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertNil(OfflineDetailSnapshot.read(root))
+        let snapshot = OfflineDetailSnapshot(video: try view("saved"), season: nil, cover: "cover", face: "face")
+        try JSONEncoder().encode(snapshot).write(to: root.appendingPathComponent("detail.json"))
+        let saved = try XCTUnwrap(OfflineDetailSnapshot.read(root))
+        let video = try XCTUnwrap(saved.video)
+        XCTAssertEqual(saved.images(in: root)["face"]?.lastPathComponent, "avatar.image")
+        let link = try XCTUnwrap(VideoLinkRequest.feedItem(from: URL(string: "ibili://bv/BV1fk4y1E7r3?t=4")!))
+        let resolved = try VideoLinkRequest.resolve(link, using: video)
+        XCTAssertEqual(resolved.title, "saved")
+        XCTAssertEqual(resolved.cid, 10)
+        XCTAssertEqual(resolved.resumePositionMs, 4000)
+        XCTAssertNil(resolved.offlineEntryID)
+        for raw in ["ibili://av/2", "ibili://av/1?p=2", "ibili://av/1?cid=99"] {
+            let other = try XCTUnwrap(VideoLinkRequest.feedItem(from: URL(string: raw)!))
+            XCTAssertThrowsError(try VideoLinkRequest.resolve(other, using: video))
+        }
+    }
+
     private func settle(_ condition: () -> Bool) async {
         for _ in 0..<1000 { if condition() { return }; await Task.yield() }
         XCTFail("expected IO boundary not reached")

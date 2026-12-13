@@ -387,7 +387,7 @@ struct PlayerToolbarOverflowMenu: View {
     var isEnabled: Bool = true
     let onPickAudioQuality: (Int64) -> Void
     let onSelectCompletionBehavior: (PlayerCompletionBehavior) -> Void
-    let onOpenOfflineDownload: () -> Void
+    let onOpenOfflineDownload: (() -> Void)?
     let onOpenDanmakuStyle: () -> Void
     let onSaveCover: () -> Void
     var onOpen: (() -> Void)?
@@ -437,12 +437,12 @@ struct PlayerToolbarOverflowMenu: View {
         sections.append(NativeToolbarMenuSection(
             id: "actions",
             items: [
-                NativeToolbarMenuItem(
+                onOpenOfflineDownload.map { action in NativeToolbarMenuItem(
                     id: "offline",
                     title: "离线缓存",
                     systemImage: "square.and.arrow.down",
-                    action: onOpenOfflineDownload
-                ),
+                    action: action
+                ) },
                 NativeToolbarMenuItem(
                     id: "danmakuStyle",
                     title: "弹幕样式",
@@ -455,7 +455,7 @@ struct PlayerToolbarOverflowMenu: View {
                     systemImage: "photo",
                     action: onSaveCover
                 ),
-            ]
+            ].compactMap { $0 }
         ))
         return sections
     }

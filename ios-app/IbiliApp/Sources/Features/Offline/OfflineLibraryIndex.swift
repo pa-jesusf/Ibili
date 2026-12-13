@@ -60,6 +60,18 @@ struct OfflineDownloadMetadata: Codable, Identifiable, Hashable {
     var totalBytes: Int64?
     var downloadSpeedBytesPerSecond: Double?
     var downloadProgressNote: String?
+    var videoBytes: Int64?
+    var audioBytes: Int64?
+
+    func matches(_ item: FeedItemDTO) -> Bool {
+        guard status == .completed, cid > 0, cid == item.cid, item.isPGC == (sourceType == "pgc") else { return false }
+        if item.isPGC {
+            if item.epID > 0 && epID > 0 && item.epID != epID { return false }
+            if item.seasonID > 0 && seasonID > 0 && item.seasonID != seasonID { return false }
+        }
+        return (item.aid <= 0 || aid <= 0 || item.aid == aid)
+            && (item.bvid.isEmpty || bvid.isEmpty || item.bvid == bvid)
+    }
 }
 
 struct OfflineDanmakuArchive: Codable {
@@ -88,6 +100,25 @@ struct OfflineMediaIndex: Codable {
     let danmakuFileName: String
 }
 
+struct OfflineDetailSnapshot: Codable {
+    let video: VideoViewDTO?
+    let season: PgcSeasonDTO?
+    let cover: String
+    let face: String
+
+    static func read(_ directory: URL) -> OfflineDetailSnapshot? {
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent("detail.json")) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func images(in directory: URL) -> [String: URL] {
+        var files = [String: URL]()
+        if !cover.isEmpty { files[cover] = directory.appendingPathComponent("cover.image") }
+        if !face.isEmpty { files[face] = directory.appendingPathComponent("avatar.image") }
+        return files
+    }
+}
+
 struct OfflinePlaybackSource {
     let metadata: OfflineDownloadMetadata
     let directory: URL
@@ -108,7 +139,25 @@ struct OfflineLibraryRecord {
     let directory: URL
     var index: OfflineMediaIndex?
     var videoURL: URL?
+    var coverURL: URL?
     var allDirectories: [URL] = []
+
+    func validFiles() -> Bool {
+        guard let index, index.cid == metadata.cid, index.aid == metadata.aid,
+              index.sourceType == metadata.sourceType, index.play.quality == metadata.qn,
+              index.epID == metadata.epID, index.seasonID == metadata.seasonID,
+              index.bvid.isEmpty || metadata.bvid.isEmpty || index.bvid == metadata.bvid,
+              index.videoFileName == metadata.videoFileName,
+              index.audioFileName == metadata.audioFileName else { return false }
+        func valid(_ name: String, expected: Int64?) -> Bool {
+            guard !name.isEmpty, name == (name as NSString).lastPathComponent,
+                  let values = try? directory.appendingPathComponent(name).resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true, let size = values.fileSize, size > 0 else { return false }
+            return expected == nil || expected == Int64(size)
+        }
+        return valid(index.videoFileName, expected: metadata.videoBytes)
+            && (index.audioFileName.map { valid($0, expected: metadata.audioBytes) } ?? (index.storageMode != "bilibili_dash"))
+    }
 }
 
 enum OfflineLibraryIndex {
@@ -130,9 +179,11 @@ enum OfflineLibraryIndex {
             let index = (try? Data(contentsOf: directory.appendingPathComponent("index.json")))
                 .flatMap { try? decoder.decode(OfflineMediaIndex.self, from: $0) }
             let video = directory.appendingPathComponent(metadata.videoFileName)
+            let cover = directory.appendingPathComponent("cover.image")
             let standalone = metadata.storageMode != "bilibili_dash" && metadata.audioFileName?.isEmpty != false
             records[metadata.id] = OfflineLibraryRecord(metadata: metadata, directory: directory, index: index,
-                videoURL: standalone && fm.fileExists(atPath: video.path) ? video : nil, allDirectories: allDirectories)
+                videoURL: standalone && fm.fileExists(atPath: video.path) ? video : nil,
+                coverURL: fm.fileExists(atPath: cover.path) ? cover : nil, allDirectories: allDirectories)
         }
         return records
     }

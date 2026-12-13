@@ -71,6 +71,7 @@ final class PlayerLifecycleTests: XCTestCase {
             if pauseFirst { player.pause() }
             NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: item)
             vm.endTemporarySpeedBoost()
+            vm.completeNativeFullscreenExit(shouldResumePlayback: true)
             await Task.yield()
             XCTAssertEqual(vm.playbackCompletionSignal, 1)
             XCTAssertEqual(player.defaultRate, 1.5)

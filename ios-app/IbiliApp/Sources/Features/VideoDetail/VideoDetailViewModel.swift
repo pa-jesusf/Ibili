@@ -13,6 +13,59 @@ final class VideoDetailViewModel: ObservableObject {
     @Published private(set) var isLoadingMoreRelated = false
     @Published private(set) var relatedIsEnd = false
     @Published private(set) var errorText: String?
+    @Published private(set) var relatedError: String?
+    @Published private(set) var loadingRelated = false
+    private var relatedLoaded = false
+    private var offline = false
+
+    func prepareOffline(_ item: FeedItemDTO) {
+        detailGeneration &+= 1
+        offline = true
+        aid = item.aid
+        bvid = item.bvid
+        view = nil
+        isLoading = false
+        errorText = nil
+        resetRelated()
+    }
+
+    func showSnapshot(_ detail: VideoViewDTO?) {
+        guard offline, let detail, detail.aid == aid,
+              bvid.isEmpty || detail.bvid == bvid else { return }
+        view = detail
+    }
+
+    private func resetRelated() {
+        _ = relatedStore.reset()
+        related = []
+        relatedIsEnd = false
+        relatedLoaded = false
+        loadingRelated = false
+        isLoadingMoreRelated = false
+        relatedError = nil
+        feedFreshIdx = 1
+    }
+
+    func loadRelatedIfNeeded() async {
+        guard !relatedLoaded, !loadingRelated, aid > 0 || !bvid.isEmpty else { return }
+        let generation = relatedStore.generation
+        let target = aid, bv = bvid
+        loadingRelated = true
+        relatedError = nil
+        defer { if relatedStore.accepts(generation: generation) { loadingRelated = false } }
+        do {
+            let page = try await CoreClient.shared.perform(priority: .utility) {
+                try $0.videoRelated(aid: target, bvid: bv)
+            }
+            guard relatedStore.accepts(generation: generation), !Task.isCancelled else { return }
+            _ = relatedStore.replace(with: page.filter { $0.aid > 0 && $0.aid != target }, generation: generation)
+            related = relatedStore.items
+            relatedLoaded = true
+        } catch {
+            guard relatedStore.accepts(generation: generation), !Task.isCancelled else { return }
+            relatedError = error.localizedDescription
+        }
+    }
 
     private(set) var aid: Int64 = 0
     private(set) var bvid: String = ""
@@ -39,7 +92,7 @@ final class VideoDetailViewModel: ObservableObject {
     }
 
     func refreshStat() async {
-        guard aid > 0 || !bvid.isEmpty else { return }
+        guard !offline, aid > 0 || !bvid.isEmpty else { return }
         let generation = detailGeneration
         if let updated = try? await VideoDetailRepository.shared.detail(aid: aid, bvid: bvid, force: true) {
             guard !Task.isCancelled, generation == detailGeneration else { return }
@@ -50,7 +103,7 @@ final class VideoDetailViewModel: ObservableObject {
     }
 
     func matchesLoadedDetail(aid: Int64, bvid: String) -> Bool {
-        guard view != nil, self.aid == aid else { return false }
+        guard !offline, view != nil, self.aid == aid else { return false }
         return self.bvid.isEmpty || bvid.isEmpty || self.bvid == bvid
     }
 
@@ -59,12 +112,12 @@ final class VideoDetailViewModel: ObservableObject {
     /// home feed (`feed.home`) and keep appending fresh items so the
     /// related rail behaves like an infinite list.
     func loadMoreRelated() async {
-        guard !isLoadingMoreRelated, !relatedIsEnd else { return }
+        guard relatedLoaded, !isLoadingMoreRelated, !relatedIsEnd else { return }
         isLoadingMoreRelated = true
-        defer { isLoadingMoreRelated = false }
         var reachedEnd = false
         var nextIdx = feedFreshIdx
         let generation = relatedStore.generation
+        defer { if relatedStore.accepts(generation: generation) { isLoadingMoreRelated = false } }
         var appendedAny = false
 
         // Home feed pages can contain duplicates of the current detail or
@@ -75,6 +128,7 @@ final class VideoDetailViewModel: ObservableObject {
             let page = try? await CoreClient.shared.perform(priority: .utility) { core in
                 (try core.feedHome(idx: idx, ps: 12, source: "web"))
             }
+            guard relatedStore.accepts(generation: generation), !Task.isCancelled else { return }
             guard let page else {
                 reachedEnd = true
                 break
@@ -101,7 +155,9 @@ final class VideoDetailViewModel: ObservableObject {
     }
 
     private func loadDetail(aid: Int64, bvid: String, force: Bool) async {
-        guard force || self.view == nil || self.aid != aid || self.bvid != bvid else { return }
+        guard offline || force || self.view == nil || self.aid != aid || self.bvid != bvid else { return }
+        if offline { view = nil; resetRelated() }
+        offline = false
         detailGeneration &+= 1
         let generation = detailGeneration
         let hadVisibleContent = view != nil || !related.isEmpty
@@ -116,10 +172,7 @@ final class VideoDetailViewModel: ObservableObject {
             self.aid = v.aid
             self.bvid = resolvedBvid
             self.view = v
-            let relatedGeneration = relatedStore.reset()
-            self.related = []
-            self.relatedIsEnd = false
-            self.feedFreshIdx = 1
+            resetRelated()
             self.isLoading = false
             AppLog.info("video", force ? "视频详情首屏刷新成功" : "视频详情首屏加载成功", metadata: [
                 "aid": String(v.aid),
@@ -128,18 +181,7 @@ final class VideoDetailViewModel: ObservableObject {
                 "pages": String(v.pages.count),
             ])
 
-            let fetchedRelated = (try? await CoreClient.shared.perform(priority: .utility) { core in
-                try core.videoRelated(aid: v.aid, bvid: resolvedBvid)
-            }) ?? []
-            guard generation == detailGeneration else { return }
-            let initialRelated = fetchedRelated.filter { $0.aid > 0 && $0.aid != v.aid }
-            _ = relatedStore.replace(with: initialRelated, generation: relatedGeneration)
-            self.related = relatedStore.items
-            AppLog.info("video", "视频相关列表加载成功", metadata: [
-                "aid": String(v.aid),
-                "bvid": resolvedBvid,
-                "count": String(self.related.count),
-            ])
+            await loadRelatedIfNeeded()
         } catch {
             guard generation == detailGeneration else { return }
             self.errorText = (error as NSError).localizedDescription

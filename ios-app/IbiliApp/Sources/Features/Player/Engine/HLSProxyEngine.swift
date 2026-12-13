@@ -33,6 +33,15 @@ final class HLSProxyEngine: PlaybackEngine {
             audioURLs = []
         }
 
+        // Standalone MP4s need no HLS proxy and may have no DASH segment index.
+        if videoURLs[0].isFileURL, audioURLs.isEmpty,
+           ["mp4", "m4v", "mov"].contains(videoURLs[0].pathExtension.lowercased()) {
+            let item = AVPlayerItem(url: videoURLs[0])
+            item.audioTimePitchAlgorithm = .spectral
+            return EnginePreparation(item: item, logSummary: ["engine": "local_file"],
+                                     totalElapsedMs: Int((CFAbsoluteTimeGetCurrent() - totalStart) * 1000),
+                                     release: {}, exportDiagnostics: { _ in nil })
+        }
         if !videoURLs[0].isFileURL { MediaNetwork.shared.playbackDemand() }
         async let videoOutcome = Self.probeAndParse(label: "video", urls: videoURLs, hint: source.videoHead, automatic: automatic)
         async let audioOutcome: ProbeOutcome? = audioURLs.isEmpty
