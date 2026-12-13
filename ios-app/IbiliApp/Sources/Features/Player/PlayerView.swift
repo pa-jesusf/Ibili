@@ -33,6 +33,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     @Published private(set) var viewPoints: [VideoViewPointDTO] = []
     @Published private(set) var currentVideoSizeHint: CGSize?
     @Published private(set) var isTemporarySpeedBoostActive = false
+    @Published private(set) var prefersScreenMirroring = false
     @Published private(set) var isPausedForDetailCollapse = false
     @Published private(set) var playbackCompletionSignal = 0
     @Published private(set) var isInteractiveVideo = false
@@ -967,9 +968,20 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                                          automatic: cdnSelection == MediaCDNService.auto.rawValue)
     }
 
+    // Keep this choice with the playback session, including quality changes
+    // and decoder rebuilds. A new page should still offer normal AirPlay.
+    func setScreenMirroringPreferred(_ enabled: Bool) {
+        guard !isClosing, prefersScreenMirroring != enabled else { return }
+        prefersScreenMirroring = enabled
+        if let player { configureExternalPlayback(for: player) }
+        AppLog.info("player", "更新投屏兼容模式", metadata: ["enabled": String(enabled)])
+    }
+
     private func configureExternalPlayback(for player: AVPlayer) {
-        player.allowsExternalPlayback = true
-        player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        // The user starts iOS Screen Mirroring from Control Center. Do not
+        // hand the decoder back to a receiver that ignores seeks or speed.
+        player.allowsExternalPlayback = !prefersScreenMirroring
+        player.usesExternalPlaybackWhileExternalScreenIsActive = !prefersScreenMirroring
         // iOS 15+ supports continuing audiovisual playback without removing
         // the player's display binding. The app already has background audio
         // capability and owns its playback audio session.
@@ -2653,6 +2665,7 @@ struct PlayerView: View {
     @State private var presentationOwnerID = UUID()
     /// Long-press on the danmaku toggle opens this sheet for sending.
     @State private var activeSheet: PlayerSheet?
+    @State private var showsMirroringInstructions = false
     @State private var subtitleEnabled = false
     @State private var subtitleLoadingID: String?
     @State private var selectedSubtitleID: String?
@@ -3228,6 +3241,12 @@ struct PlayerView: View {
         .toolbar {
             playerToolbar
         }
+        .alert("开启投屏兼容模式？", isPresented: $showsMirroringInstructions) {
+            Button("取消", role: .cancel) {}
+            Button("开启") { vm.setScreenMirroringPreferred(true) }
+        } message: {
+            Text("此播放页将停用视频直投，由本机控制进度和倍速。请在控制中心选择「屏幕镜像」并连接电视。镜像期间请保持亮屏，电视会显示整个屏幕。")
+        }
         .onChange(of: activeSheet?.id) { newValue in
             logPlayerMenu("菜单 sheet 状态变化", metadata: [
                 "activeSheet": newValue ?? "nil",
@@ -3560,6 +3579,7 @@ struct PlayerView: View {
                 audioQualities: vm.availableAudioQualities,
                 currentAudioQn: vm.currentAudioQn,
                 completionBehavior: settings.completionBehavior,
+                prefersScreenMirroring: vm.prefersScreenMirroring,
                 isEnabled: vm.player != nil,
                 onPickAudioQuality: { qn in
                     if let quality = vm.availableAudioQualities.first(where: { $0.qn == qn }) {
@@ -3574,6 +3594,13 @@ struct PlayerView: View {
                 },
                 onSelectCompletionBehavior: { behavior in
                     selectCompletionBehavior(behavior)
+                },
+                onToggleScreenMirroring: {
+                    if vm.prefersScreenMirroring {
+                        vm.setScreenMirroringPreferred(false)
+                    } else {
+                        showsMirroringInstructions = true
+                    }
                 },
                 onOpenOfflineDownload: offlineOnly || vm.isCurrentSourceOffline ? nil : {
                     presentPlayerSheet(.offlineDownload, logMessage: "打开离线缓存")
