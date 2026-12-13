@@ -4,8 +4,21 @@ import Foundation
 /// Explicit refresh always bypasses this short-lived cache.
 @MainActor
 final class VideoDetailRepository {
-    static let shared = VideoDetailRepository()
-    private struct Cached { let value: VideoViewDTO; let date: Date }
+    static let shared = VideoDetailRepository(
+        load: { aid, bvid in
+            try await CoreClient.shared.perform { try $0.videoOverview(aid: aid, bvid: bvid) }
+        },
+        loadTags: { aid in
+            try await CoreClient.shared.perform(priority: .utility) { try $0.videoTags(aid: aid) }
+        }
+    )
+
+    private struct Cached {
+        let id = UUID()
+        var value: VideoViewDTO
+        let date: Date
+        var tags: Task<[String], Never>?
+    }
     private struct Flight { let id: UUID; let sequence: UInt64; let task: Task<VideoViewDTO, Error> }
     private var nextSequence: UInt64 = 0
     private var committedSequence: [Int64: UInt64] = [:]
@@ -15,15 +28,44 @@ final class VideoDetailRepository {
     private let generation: () -> UUID
     private let load: (Int64, String) async throws -> VideoViewDTO
 
+    private let loadTags: ((Int64) async throws -> [String])?
+
     init(generation: @escaping () -> UUID = { CoreClient.shared.sessionGeneration },
-         load: @escaping (Int64, String) async throws -> VideoViewDTO = { aid, bvid in
-             try await CoreClient.shared.perform { try $0.videoViewFull(aid: aid, bvid: bvid) }
-         }) {
+         load: @escaping (Int64, String) async throws -> VideoViewDTO,
+         loadTags: ((Int64) async throws -> [String])? = nil) {
         self.generation = generation
         self.load = load
+        self.loadTags = loadTags
     }
 
     func detail(aid: Int64, bvid: String, force: Bool = false) async throws -> VideoViewDTO {
+        let result = try await overview(aid: aid, bvid: bvid, force: force)
+        return try await includingTags(result)
+    }
+
+    /// Only a matching cache entry may absorb a late enrichment. Link-only
+    /// consumers never start the optional request or wait on this task.
+    func includingTags(_ overview: VideoViewDTO) async throws -> VideoViewDTO {
+        try Task.checkCancellation()
+        guard let loadTags, overview.tags.isEmpty, overview.aid > 0 else { return overview }
+        guard generation() == session,
+              let index = cached.firstIndex(where: { $0.value.aid == overview.aid && $0.value.bvid == overview.bvid })
+        else { throw CancellationError() }
+        let id = cached[index].id
+        let task = cached[index].tags ?? Task { (try? await loadTags(overview.aid)) ?? [] }
+        cached[index].tags = task
+        let tags = await task.value
+        guard generation() == session, let current = cached.firstIndex(where: { $0.id == id }) else {
+            throw CancellationError()
+        }
+        cached[current].value.tags = tags
+        try Task.checkCancellation()
+        var value = overview
+        value.tags = tags
+        return value
+    }
+
+    func overview(aid: Int64, bvid: String, force: Bool = false) async throws -> VideoViewDTO {
         try Task.checkCancellation()
         guard aid > 0 || !bvid.isEmpty else {
             throw CoreError(category: "invalid_argument", message: "缺少视频标识", code: nil)

@@ -17,13 +17,15 @@ final class VideoDetailViewModel: ObservableObject {
     @Published private(set) var loadingRelated = false
     private var relatedLoaded = false
     private var offline = false
+    private let repository: VideoDetailRepository
     private let loadRelated: (Int64, String) async throws -> [RelatedVideoItemDTO]
 
-    init(loadRelated: @escaping (Int64, String) async throws -> [RelatedVideoItemDTO] = { aid, bvid in
+    init(repository: VideoDetailRepository? = nil, loadRelated: @escaping (Int64, String) async throws -> [RelatedVideoItemDTO] = { aid, bvid in
         try await CoreClient.shared.perform(priority: .utility) {
             try $0.videoRelated(aid: aid, bvid: bvid)
         }
     }) {
+        self.repository = repository ?? .shared
         self.loadRelated = loadRelated
     }
 
@@ -101,7 +103,7 @@ final class VideoDetailViewModel: ObservableObject {
     func refreshStat() async {
         guard !offline, aid > 0 || !bvid.isEmpty else { return }
         let generation = detailGeneration
-        if let updated = try? await VideoDetailRepository.shared.detail(aid: aid, bvid: bvid, force: true) {
+        if let updated = try? await repository.detail(aid: aid, bvid: bvid, force: true) {
             guard !Task.isCancelled, generation == detailGeneration else { return }
             self.aid = updated.aid
             self.bvid = updated.bvid.isEmpty ? bvid : updated.bvid
@@ -173,7 +175,7 @@ final class VideoDetailViewModel: ObservableObject {
         isLoading = true
         errorText = nil
         do {
-            let v = try await VideoDetailRepository.shared.detail(aid: aid, bvid: bvid, force: force)
+            let v = try await repository.overview(aid: aid, bvid: bvid, force: force)
             guard generation == detailGeneration else { return }
             let resolvedBvid = v.bvid.isEmpty ? bvid : v.bvid
             self.aid = v.aid
@@ -188,7 +190,12 @@ final class VideoDetailViewModel: ObservableObject {
                 "pages": String(v.pages.count),
             ])
 
-            await loadRelatedIfNeeded()
+            async let relatedLoad: Void = loadRelatedIfNeeded()
+            if let enriched = try? await repository.includingTags(v),
+               generation == detailGeneration, self.view == v, enriched.tags != v.tags {
+                self.view = enriched
+            }
+            await relatedLoad
         } catch {
             guard generation == detailGeneration else { return }
             self.errorText = (error as NSError).localizedDescription

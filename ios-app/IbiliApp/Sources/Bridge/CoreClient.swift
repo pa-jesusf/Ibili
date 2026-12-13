@@ -658,6 +658,16 @@ public final class CoreClient: @unchecked Sendable {
         return try call("video.view_full", args: A(aid: aid, bvid: bvid), decoding: VideoViewDTO.self)
     }
 
+    func videoOverview(aid: Int64, bvid: String) throws -> VideoViewDTO {
+        struct Args: Encodable { let aid: Int64; let bvid: String }
+        return try call("video.overview", args: Args(aid: aid, bvid: bvid), decoding: VideoViewDTO.self)
+    }
+
+    func videoTags(aid: Int64) throws -> [String] {
+        struct Args: Encodable { let aid: Int64 }
+        return try call("video.tags", args: Args(aid: aid), decoding: [String].self)
+    }
+
     public func interactiveVideoNode(bvid: String, graphVersion: Int64, edgeID: Int64 = 0,
                                      choices: [Int64] = [], portal: Int = 0) throws -> InteractiveNodeDTO {
         struct A: Encodable {

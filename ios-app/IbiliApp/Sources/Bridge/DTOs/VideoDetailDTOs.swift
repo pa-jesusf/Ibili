@@ -102,7 +102,7 @@ public struct VideoViewDTO: Codable, Hashable {
     public let stat: VideoStatDTO
     public let owner: VideoOwnerDTO
     public let pages: [VideoPageDTO]
-    public let tags: [String]
+    public internal(set) var tags: [String]
     public let honor: [VideoHonorDTO]
     public let ugcSeason: UgcSeasonDTO?
     public let redirectUrl: String

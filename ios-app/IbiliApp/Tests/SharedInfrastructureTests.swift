@@ -223,6 +223,51 @@ final class VideoDetailRepositoryTests: XCTestCase {
         for _ in 0..<1000 { if condition() { return }; await Task.yield() }
         XCTFail("expected IO boundary not reached")
     }
+    func testFirstScreenAndLinksDoNotWaitForTagsAndOfflineCaptureReusesRequest() async throws {
+        let overview = try view("first screen")
+        var loads = 0
+        var tags: [CheckedContinuation<[String], Never>] = []
+        var related = 0
+        let repository = VideoDetailRepository(load: { _, _ in
+            loads += 1
+            return overview
+        }, loadTags: { _ in await withCheckedContinuation { tags.append($0) } })
+        let link = try await repository.overview(aid: 1, bvid: "")
+        XCTAssertEqual(link.cid, 10)
+        XCTAssertTrue(tags.isEmpty)
+        let model = VideoDetailViewModel(repository: repository) { _, _ in related += 1; return [] }
+        let loading = Task { await model.bootstrap(aid: 1, bvid: "") }
+        await settle { tags.count == 1 && related == 1 }
+        XCTAssertEqual(model.view?.title, "first screen")
+        XCTAssertFalse(model.isLoading)
+        let capture = Task { try await repository.detail(aid: 1, bvid: "") }
+        tags.first?.resume(returning: ["test"])
+        await loading.value
+        let saved = try await capture.value
+        XCTAssertEqual(saved.tags, ["test"])
+        XCTAssertEqual(model.view?.tags, ["test"])
+        XCTAssertEqual(tags.count, 1)
+        XCTAssertEqual(loads, 1)
+    }
+
+    func testTagsCannotOverwriteARefreshedVideo() async throws {
+        let old = try view("old"), new = try view("new")
+        var loads = 0
+        var pending: CheckedContinuation<[String], Never>?
+        let repository = VideoDetailRepository(load: { _, _ in
+            loads += 1
+            return loads == 1 ? old : new
+        }, loadTags: { _ in await withCheckedContinuation { pending = $0 } })
+        let stale = Task { try await repository.detail(aid: 1, bvid: "") }
+        await settle { pending != nil }
+        _ = try await repository.overview(aid: 1, bvid: "", force: true)
+        pending?.resume(returning: ["stale"])
+        do { _ = try await stale.value; XCTFail("superseded tag response accepted") } catch is CancellationError {}
+        let current = try await repository.overview(aid: 1, bvid: "")
+        XCTAssertEqual(current.title, "new")
+        XCTAssertTrue(current.tags.isEmpty)
+    }
+
     func testAVLateResultCannotReplaceNewerBVRefreshAndAliasesReuseCache() async throws {
         var pending: [CheckedContinuation<VideoViewDTO, Error>] = []
         let repository = VideoDetailRepository(load: { _, _ in try await withCheckedThrowingContinuation { pending.append($0) } })

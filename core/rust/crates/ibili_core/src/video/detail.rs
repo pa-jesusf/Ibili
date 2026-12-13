@@ -222,16 +222,21 @@ impl Core {
     /// Fetch the full video detail used by the player detail page.
     /// Mirrors `VideoHttp.videoIntro` (`/x/web-interface/wbi/view`).
     pub fn video_view_full(&self, aid: i64, bvid: &str) -> CoreResult<VideoView> {
+        let mut detail = self.video_overview(aid, bvid)?;
+        detail.tags = self.video_tags(detail.aid).unwrap_or_default();
+        Ok(detail)
+    }
+
+    /// Resolving a link or rendering the first screen only needs the view response.
+    pub fn video_overview(&self, aid: i64, bvid: &str) -> CoreResult<VideoView> {
         let key = self.http.wbi_key()?;
         let params = video_lookup_params(aid, bvid)?;
         let raw: ViewFullRoot = self.http.get_signed_web(URL_VIEW_FULL, params, &key)?;
-        let tags = self.video_tags(raw.aid).unwrap_or_default();
-        Ok(map_view_full(raw, tags))
+        Ok(map_view_full(raw, Vec::new()))
     }
 
-    /// Companion endpoint that returns the user-visible tag list. We
-    /// fetch it lazily and tolerate failures (returning an empty list).
-    fn video_tags(&self, aid: i64) -> CoreResult<Vec<String>> {
+    /// Optional enrichment, fetched only after resolving a canonical aid.
+    pub fn video_tags(&self, aid: i64) -> CoreResult<Vec<String>> {
         const URL_TAG: &str = "https://api.bilibili.com/x/tag/archive/tags";
         if aid <= 0 {
             return Ok(Vec::new());

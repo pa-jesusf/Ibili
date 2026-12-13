@@ -112,6 +112,14 @@ pub(super) fn handle(c: &IbiliCore, method: &str, args: Value) -> Result<Value, 
             let cid = c.inner.video_view_cid(a.aid, &a.bvid)?;
             Ok(json!({ "cid": cid }))
         }
+        "video.overview" => {
+            let a: VideoViewArgs = serde_json::from_value(args)?;
+            to_value(c.inner.video_overview(a.aid, &a.bvid)?)
+        }
+        "video.tags" => {
+            let a: VideoViewArgs = serde_json::from_value(args)?;
+            to_value(c.inner.video_tags(a.aid)?)
+        }
         "video.view_full" => {
             let a: VideoViewArgs = serde_json::from_value(args)?;
             to_value(c.inner.video_view_full(a.aid, &a.bvid)?)

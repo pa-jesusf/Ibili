@@ -8,7 +8,7 @@ func resolvePlayableItemIfNeeded(_ item: FeedItemDTO) async throws -> FeedItemDT
     guard !item.isPGC else { return item }
     guard item.cid <= 0 || item.aid <= 0 || item.linkSelection != nil else { return item }
     if let local = await OfflineDownloadService.shared.resolveLocalLink(item) { return local }
-    let view = try await VideoDetailRepository.shared.detail(aid: item.aid, bvid: item.bvid)
+    let view = try await VideoDetailRepository.shared.overview(aid: item.aid, bvid: item.bvid)
     return try VideoLinkRequest.resolve(item, using: view)
 }
 
