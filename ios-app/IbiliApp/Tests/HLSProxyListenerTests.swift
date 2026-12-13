@@ -35,21 +35,27 @@ final class HLSProxyListenerTests: XCTestCase {
                 .init(offset: 1024, length: UInt64(body.count - 1024), durationTicks: 4000)
             ]), videoMetadata: nil)
         let source = LocalHLSProxy.Source(startSeconds: 0, automatic: true,
-            videoValidator: nil, audioValidator: nil, videoCandidates: [file], audioCandidates: [],
-            videoProbe: probe, audioProbe: nil, videoHeadCache: nil, audioHeadCache: nil,
-            videoTotalBytes: Int64(body.count), audioTotalBytes: nil, videoBandwidthHint: nil,
+            videoValidator: nil, audioValidator: nil, videoCandidates: [file], audioCandidates: [file],
+            videoProbe: probe, audioProbe: probe, videoHeadCache: nil, audioHeadCache: nil,
+            videoTotalBytes: Int64(body.count), audioTotalBytes: Int64(body.count), videoBandwidthHint: nil,
             videoCodec: "", audioCodec: "", videoWidthHint: nil, videoHeightHint: nil,
             videoFrameRateHint: nil, videoRangeHint: nil)
         let master = try await proxy.register(token: token, source: source)
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let (playlist, _) = try await session.data(from: master.deletingLastPathComponent().appendingPathComponent("video.m3u8"))
-        let segment = try XCTUnwrap(String(decoding: playlist, as: UTF8.self).split(separator: "\n").first { $0.hasPrefix("v.seg?") })
+        let segment = try XCTUnwrap(String(decoding: playlist, as: UTF8.self).split(separator: "\n").first { $0.hasPrefix("video/") })
         let url = try XCTUnwrap(URL(string: String(segment), relativeTo: master)?.absoluteURL)
+        let base = master.deletingLastPathComponent()
+        let (initialization, _) = try await session.data(from: base.appendingPathComponent("video/init.mp4"))
+        XCTAssertEqual(initialization, body.prefix(1024))
+        let (_, missing) = try await session.data(from: base.appendingPathComponent("video/1.m4s"))
+        XCTAssertEqual((missing as? HTTPURLResponse)?.statusCode, 404)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
         let (full, response) = try await session.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertEqual(full, body.dropFirst(1024))
+        XCTAssertEqual(response.mimeType, "video/mp4")
         request.setValue("bytes=512-1535", forHTTPHeaderField: "Range")
         let (slice, partial) = try await session.data(for: request)
         XCTAssertEqual((partial as? HTTPURLResponse)?.statusCode, 206)
@@ -61,6 +67,24 @@ final class HLSProxyListenerTests: XCTestCase {
         request.setValue("bytes=\(body.count - 1024)-", forHTTPHeaderField: "Range")
         let (_, invalid) = try await session.data(for: request)
         XCTAssertEqual((invalid as? HTTPURLResponse)?.statusCode, 416)
+        XCTAssertEqual((invalid as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range"), "bytes */\(body.count - 1024)")
+        request.setValue("bytes=-16", forHTTPHeaderField: "Range")
+        let (suffix, suffixResponse) = try await session.data(for: request)
+        XCTAssertEqual(suffix, body.suffix(16))
+        XCTAssertEqual((suffixResponse as? HTTPURLResponse)?.statusCode, 206)
+        // A HEAD probe works even without the underlying file. It must never
+        // start a media read, or honor Range on a non-GET request.
+        try FileManager.default.removeItem(at: file)
+        request.url = base.appendingPathComponent("audio/0.m4s")
+        request.httpMethod = "HEAD"
+        let (empty, head) = try await session.data(for: request)
+        XCTAssertEqual((head as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertEqual(head.mimeType, "audio/mp4")
+        XCTAssertEqual(head.expectedContentLength, Int64(body.count - 1024))
+        request.url = base.appendingPathComponent("video.m3u8")
+        let (_, manifest) = try await session.data(for: request)
+        XCTAssertEqual(manifest.expectedContentLength, Int64(playlist.count))
         proxy.unregister(token: token)
         let (_, expired) = try await session.data(for: request)
         XCTAssertEqual((expired as? HTTPURLResponse)?.statusCode, 410)

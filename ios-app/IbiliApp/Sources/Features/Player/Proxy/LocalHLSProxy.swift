@@ -8,11 +8,8 @@ import Darwin
 /// registered playback tokens.
 ///
 /// Routes (`<token>` is registered via `register(...)`):
-/// * `GET /play/<token>/master.m3u8`  → master playlist
-/// * `GET /play/<token>/video.m3u8`   → video media playlist
-/// * `GET /play/<token>/audio.m3u8`   → audio media playlist (when present)
-/// * `GET /play/<token>/v.seg`        → byte-range pass-through to video CDN
-/// * `GET /play/<token>/a.seg`        → byte-range pass-through to audio CDN
+/// * GET/HEAD /play/<token>/{master,video,audio}.m3u8
+/// * GET/HEAD /play/<token>/{video,audio}/{init.mp4,<index>.m4s}
 ///
 /// All upstream requests carry the right UA + Referer; failed segment
 /// requests automatically retry the next CDN candidate, so playback
@@ -82,6 +79,7 @@ final class LocalHLSProxy: @unchecked Sendable {
         let automatic: Bool
         let initial: Range<Int64>?
         let mediaStart: Int64
+        let entries: [ISOBMFF.SegmentIndexEntry]
         let warm = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
         init(urls: [URL], bytes: Int64?, head: Data?, validator: String?,
@@ -89,6 +87,7 @@ final class LocalHLSProxy: @unchecked Sendable {
             self.urls = urls
             self.automatic = source.automatic
             resource = MediaResource(url: urls[0], size: bytes ?? 0, validator: validator, head: head ?? Data())
+            entries = plan.entries
             mediaStart = Int64(plan.entries.first?.offset ?? 0)
             var remaining = source.startSeconds * Double(scale)
             let entry = plan.entries.first { entry in
@@ -191,8 +190,7 @@ final class LocalHLSProxy: @unchecked Sendable {
                 scale: source.videoProbe.index.timescale, source: source)
             self.videoPlaylist = HLSPlaylistBuilder.makeMedia(
                 probe: source.videoProbe,
-                segmentPath: "v.seg",
-                targetDurationOverride: sharedMediaTargetDuration
+                track: .video, plan: videoPlan
             )
             self.videoOutputEntries = videoPlan.entries.count
             if let audioProbe = source.audioProbe {
@@ -205,8 +203,7 @@ final class LocalHLSProxy: @unchecked Sendable {
                     scale: audioProbe.index.timescale, source: source)
                 self.audioPlaylist = HLSPlaylistBuilder.makeMedia(
                     probe: audioProbe,
-                    segmentPath: "a.seg",
-                    targetDurationOverride: sharedMediaTargetDuration
+                    track: .audio, plan: audioPlan
                 )
                 self.audioOutputEntries = audioPlan.entries.count
             } else {
@@ -765,77 +762,89 @@ final class LocalHLSProxy: @unchecked Sendable {
     }
 
     private func dispatch(request: HTTPRequestHead, conn: NWConnection, connection: ConnectionTransfer) async {
-        let path = request.path
-        let parts = path.split(separator: "/").map(String.init)
-
-        // Expected: ["play", "<token>", "<resource>"]
-        guard parts.count == 3, parts[0] == "play" else {
-            respondError(conn: conn, status: 404, body: "Not Found")
+        let parts = request.path.split(separator: "/")
+        let headOnly = request.method == "HEAD"
+        guard headOnly || request.method == "GET" else {
+            respondError(conn: conn, status: 405, body: "Method Not Allowed", headers: ["Allow": "GET, HEAD"])
             return
         }
-        let token = parts[1]
-        let resource = parts[2]
-        let source = lookupSource(token: token)
-        guard let source else {
-            respondError(conn: conn, status: 410, body: "Token expired")
+        guard (3...4).contains(parts.count), parts[0] == "play" else {
+            respondError(conn: conn, status: 404, body: "Not Found", headOnly: headOnly)
             return
         }
-        switch resource {
-        case "master.m3u8":
-            serveMasterPlaylist(source: source, conn: conn)
-        case "video.m3u8":
-            serveMediaPlaylist(body: source.videoPlaylist, conn: conn)
-        case "audio.m3u8":
-            if let body = source.audioPlaylist {
-                serveMediaPlaylist(body: body, conn: conn)
-            } else {
-                respondError(conn: conn, status: 404, body: "No audio track")
+        guard let source = lookupSource(token: String(parts[1])) else {
+            respondError(conn: conn, status: 410, body: "Token expired", headOnly: headOnly)
+            return
+        }
+        if parts.count == 3 {
+            let body: String?
+            switch parts[2] {
+            case "master.m3u8": body = source.masterPlaylist
+            case "video.m3u8": body = source.videoPlaylist
+            case "audio.m3u8": body = source.audioPlaylist
+            default: body = nil
             }
-        case "v.seg", "a.seg":
-            guard let track = resource == "v.seg" ? source.video : source.audio else {
-                respondError(conn: conn, status: 404, body: "No audio track")
+            guard let body else {
+                respondError(conn: conn, status: 404, body: "Not Found", headOnly: headOnly)
                 return
             }
-            let id = UUID()
-            let transfer = Task { await serveSegment(track, request: request, conn: conn) }
-            source.attach(id, task: transfer)
-            connection.bind(transfer)
-            await transfer.value
-            connection.bind(nil)
-            source.detach(id)
-        default:
-            respondError(conn: conn, status: 404, body: "Not Found")
+            respondBinary(conn: conn, status: 200, body: Data(body.utf8),
+                          contentType: "application/vnd.apple.mpegurl", headOnly: headOnly)
+            return
         }
-    }
-
-    // MARK: - Playlist routes
-
-    private func serveMasterPlaylist(source: RuntimeSource, conn: NWConnection) {
-        respondText(conn: conn, body: source.masterPlaylist, contentType: "application/vnd.apple.mpegurl")
-    }
-
-    private func serveMediaPlaylist(body: String, conn: NWConnection) {
-        respondText(conn: conn, body: body, contentType: "application/vnd.apple.mpegurl")
-    }
-
-    // MARK: - Segment route (with CDN failover)
-
-    private func serveSegment(_ track: Track, request: HTTPRequestHead, conn: NWConnection) async {
-        guard let slice = request.segmentSlice(size: UInt64(track.resource.size)) else {
-            respondError(conn: conn, status: 416, body: "Range required")
+        guard let kind = HLSPlaylistBuilder.Track(rawValue: String(parts[2])),
+              let track = kind == .video ? source.video : source.audio,
+              let probe = kind == .video ? source.source.videoProbe : source.source.audioProbe else {
+            respondError(conn: conn, status: 404, body: "No track", headOnly: headOnly)
+            return
+        }
+        let segment: ClosedRange<UInt64>
+        if parts[3] == "init.mp4" {
+            segment = probe.initSegment.range
+        } else if parts[3].hasSuffix(".m4s"), let index = Int(parts[3].dropLast(4)),
+                  track.entries.indices.contains(index) {
+            segment = track.entries[index].range
+        } else {
+            respondError(conn: conn, status: 404, body: "No segment", headOnly: headOnly)
+            return
+        }
+        guard track.resource.size > 0, segment.upperBound < UInt64(track.resource.size) else {
+            respondError(conn: conn, status: 502, body: "Invalid segment", headOnly: headOnly)
+            return
+        }
+        let length = segment.upperBound - segment.lowerBound + 1
+        guard let slice = request.segmentSlice(in: segment) else {
+            respondError(conn: conn, status: 416, body: "Range Not Satisfiable",
+                         headers: ["Content-Range": "bytes */\(length)", "Accept-Ranges": "bytes"])
             return
         }
         let lower = Int64(slice.absolute.lowerBound)
         let end = Int64(slice.absolute.upperBound) + 1
+        var header = slice.contentRange == nil ? "HTTP/1.1 200 OK\r\n" : "HTTP/1.1 206 Partial Content\r\n"
+        header += "Content-Type: \(kind.contentType)\r\nContent-Length: \(end - lower)\r\nAccept-Ranges: bytes\r\n"
+        if let contentRange = slice.contentRange { header += "Content-Range: \(contentRange)\r\n" }
+        header += "Connection: close\r\n\r\n"
+        // Metadata probes must not cancel a warmup or consume upstream bandwidth.
+        if headOnly {
+            conn.send(content: Data(header.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            return
+        }
+        let id = UUID()
+        let transfer = Task { await serveSegment(track, lower: lower, end: end, header: header, conn: conn) }
+        source.attach(id, task: transfer)
+        connection.bind(transfer)
+        await transfer.value
+        connection.bind(nil)
+        source.detach(id)
+    }
+
+    // MARK: - Segment route (with CDN failover)
+
+    private func serveSegment(_ track: Track, lower: Int64, end: Int64, header: String, conn: NWConnection) async {
         if let initial = track.initial, lower >= track.mediaStart, !initial.overlaps(lower..<end) {
             track.cancelWarmup()
         }
         if !track.urls[0].isFileURL { MediaNetwork.shared.playbackDemand() }
-        let partial = slice.contentRange != nil
-        var header = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
-        header += "Content-Type: video/mp4\r\nContent-Length: \(end - lower)\r\nAccept-Ranges: bytes\r\n"
-        if let contentRange = slice.contentRange { header += "Content-Range: \(contentRange)\r\n" }
-        header += "Connection: close\r\n\r\n"
         var sentHeader = false
         do {
             // Send a small first piece promptly after a seek. Bound requests
@@ -889,19 +898,12 @@ final class LocalHLSProxy: @unchecked Sendable {
         }
     }
 
-    private func respondText(conn: NWConnection, body: String, contentType: String) {
-        respondBinary(conn: conn,
-                      status: 200,
-                      body: Data(body.utf8),
-                      contentType: contentType,
-                      extraHeaders: [:])
-    }
-
     private func respondBinary(conn: NWConnection,
                                status: Int,
                                body: Data,
                                contentType: String,
-                               extraHeaders: [String: String]) {
+                               headOnly: Bool,
+                               extraHeaders: [String: String] = [:]) {
         var head = "HTTP/1.1 \(status) \(httpReason(status))\r\n"
         head += "Content-Type: \(contentType)\r\n"
         head += "Content-Length: \(body.count)\r\n"
@@ -909,18 +911,19 @@ final class LocalHLSProxy: @unchecked Sendable {
         for (k, v) in extraHeaders { head += "\(k): \(v)\r\n" }
         head += "\r\n"
         var packet = Data(head.utf8)
-        packet.append(body)
+        if !headOnly { packet.append(body) }
         conn.send(content: packet, completion: .contentProcessed { _ in
             conn.cancel()
         })
     }
 
-    private func respondError(conn: NWConnection, status: Int, body: String) {
+    private func respondError(conn: NWConnection, status: Int, body: String,
+                              headOnly: Bool = false, headers: [String: String] = [:]) {
         respondBinary(conn: conn,
                       status: status,
                       body: Data(body.utf8),
                       contentType: "text/plain; charset=utf-8",
-                      extraHeaders: [:])
+                      headOnly: headOnly, extraHeaders: headers)
     }
 
     private func httpReason(_ status: Int) -> String {
@@ -929,6 +932,7 @@ final class LocalHLSProxy: @unchecked Sendable {
         case 206: return "Partial Content"
         case 400: return "Bad Request"
         case 404: return "Not Found"
+        case 405: return "Method Not Allowed"
         case 410: return "Gone"
         case 416: return "Range Not Satisfiable"
         case 502: return "Bad Gateway"
@@ -949,21 +953,26 @@ private extension String {
 private struct HTTPRequestHead {
     let method: String
     let path: String
-    let virtualRange: ClosedRange<UInt64>?
     let rangeHeader: String?
 
-    /// A Range retry is relative to the virtual segment in the URL.
-    func segmentSlice(size: UInt64) -> (absolute: ClosedRange<UInt64>, contentRange: String?)? {
-        guard size > 0 else { return nil }
-        let resource = virtualRange ?? (0...(size - 1))
-        guard resource.upperBound < size else { return nil }
-        guard let header = rangeHeader else { return virtualRange.map { ($0, nil) } }
+    /// A Range retry is relative to this fragment, including suffix reads.
+    func segmentSlice(in resource: ClosedRange<UInt64>) -> (absolute: ClosedRange<UInt64>, contentRange: String?)? {
+        guard method == "GET", let header = rangeHeader else { return (resource, nil) }
         guard header.lowercased().hasPrefix("bytes=") else { return nil }
         let bounds = header.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+        guard bounds.count == 2 else { return nil }
         let length = resource.upperBound - resource.lowerBound + 1
-        guard bounds.count == 2, let start = UInt64(bounds[0]), start < length,
-              let requestedEnd = bounds[1].isEmpty ? length - 1 : UInt64(bounds[1]), requestedEnd >= start else { return nil }
-        let end = min(requestedEnd, length - 1)
+        let start: UInt64, end: UInt64
+        if bounds[0].isEmpty {
+            guard let suffix = UInt64(bounds[1]), suffix > 0 else { return nil }
+            start = length - min(suffix, length)
+            end = length - 1
+        } else {
+            guard let offset = UInt64(bounds[0]), offset < length,
+                  let last = bounds[1].isEmpty ? length - 1 : UInt64(bounds[1]), last >= offset else { return nil }
+            start = offset
+            end = min(last, length - 1)
+        }
         let absolute = (resource.lowerBound + start)...(resource.lowerBound + end)
         return (absolute, "bytes \(start)-\(end)/\(length)")
     }
@@ -979,9 +988,6 @@ private struct HTTPRequestHead {
         let components = URLComponents(string: target)
         let parsedPath = components?.path.trimmingCharacters(in: .whitespacesAndNewlines)
         let path = parsedPath?.isEmpty == false ? parsedPath! : target.components(separatedBy: "?").first ?? target
-        let queryRange = components?.queryItems?.first { item in
-            item.name == "range" || item.name == "r"
-        }?.value
         var rangeHeader: String?
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
@@ -991,20 +997,7 @@ private struct HTTPRequestHead {
                 rangeHeader = value
             }
         }
-        let virtualRange = parseRangeToken(queryRange)
-        guard queryRange == nil || virtualRange != nil else { return nil }
-        return HTTPRequestHead(method: method, path: path, virtualRange: virtualRange, rangeHeader: rangeHeader)
-    }
-
-    private static func parseRangeToken(_ token: String?) -> ClosedRange<UInt64>? {
-        guard let token else { return nil }
-        let body = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = body.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 2,
-              let lower = UInt64(parts[0]),
-              let upper = UInt64(parts[1]),
-              upper >= lower else { return nil }
-        return lower...upper
+        return HTTPRequestHead(method: method, path: path, rangeHeader: rangeHeader)
     }
 }
 

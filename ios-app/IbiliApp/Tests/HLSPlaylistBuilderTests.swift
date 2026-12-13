@@ -136,18 +136,18 @@ final class HLSPlaylistBuilderTests: XCTestCase {
             ]),
             videoMetadata: nil
         )
-        let media = HLSPlaylistBuilder.makeMedia(probe: probe, segmentPath: "v.seg")
+        let media = HLSPlaylistBuilder.makeMedia(probe: probe, track: .video, plan: HLSPlaylistBuilder.makeMediaPlan(probe: probe))
 
-        XCTAssertTrue(media.contains(#"#EXT-X-MAP:URI="v.seg?range=0-1233""#))
+        XCTAssertTrue(media.contains(#"#EXT-X-MAP:URI="video/init.mp4""#))
         // Target duration must be ceil(max fragment) = ceil(5.5) = 6.
         XCTAssertTrue(media.contains("#EXT-X-TARGETDURATION:6"))
         XCTAssertTrue(media.contains("#EXTINF:4.000000,"))
-        XCTAssertTrue(media.contains("v.seg?range=1234-51233"))
+        XCTAssertTrue(media.contains("video/0.m4s"))
         XCTAssertTrue(media.contains("#EXTINF:5.500000,"))
-        XCTAssertTrue(media.contains("v.seg?range=51234-111233"))
+        XCTAssertTrue(media.contains("video/1.m4s"))
         XCTAssertTrue(media.hasSuffix("#EXT-X-ENDLIST\n"))
 
-        let segments = media.split(separator: "\n").filter { $0.hasPrefix("v.seg?range=") }
-        XCTAssertEqual(segments, ["v.seg?range=1234-51233", "v.seg?range=51234-111233"])
+        let segments = media.split(separator: "\n").filter { $0.hasPrefix("video/") }
+        XCTAssertEqual(segments, ["video/0.m4s", "video/1.m4s"])
     }
 }
