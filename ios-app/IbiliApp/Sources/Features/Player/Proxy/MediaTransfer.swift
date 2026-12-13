@@ -59,6 +59,13 @@ final class MediaNetwork: @unchecked Sendable {
         }
     }
 
+    func waitForConnection() async throws {
+        try await Task.sleep(for: .seconds(1))
+        while monitor.currentPath.status != .satisfied {
+            try await Task.sleep(for: .seconds(1))
+        }
+    }
+
     func playbackDemand() {
         state.withLock { $0.activeUntil = ProcessInfo.processInfo.systemUptime + 4 }
     }

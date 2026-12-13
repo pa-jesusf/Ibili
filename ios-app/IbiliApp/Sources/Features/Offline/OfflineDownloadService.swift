@@ -5,12 +5,6 @@ import QuickLook
 import UIKit
 
 
-private struct OfflineDownloadProgress: Sendable {
-    let downloadedBytes: Int64
-    let totalBytes: Int64?
-    let speedBytesPerSecond: Double
-}
-
 private struct PendingOfflineDownload {
     let request: OfflineDownloadRequest
     let metadata: OfflineDownloadMetadata
@@ -28,6 +22,7 @@ final class OfflineDownloadService: ObservableObject {
     private var entryRevisions: [String: UUID] = [:]
     private var reloadTask: Task<Void, Never>?
 
+    // One owner for the connection budget. Its audio/video blocks run concurrently.
     private let maxConcurrentDownloads = 1
     private var activeTasks: [String: Task<Void, Never>] = [:]
     private var pendingDownloads: [PendingOfflineDownload] = []
@@ -49,7 +44,7 @@ final class OfflineDownloadService: ObservableObject {
     }
 
     private var workRootDirectory: URL {
-        let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let caches = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return caches.appendingPathComponent("IbiliOfflineWork", isDirectory: true)
     }
 
@@ -76,9 +71,10 @@ final class OfflineDownloadService: ObservableObject {
                     var metadata = previous[record.metadata.id] ?? record.metadata
                     if !running.contains(metadata.id) {
                         metadata = record.metadata
-                        if metadata.status != .completed && metadata.status != .paused {
-                            metadata.status = .failed
-                            metadata.errorMessage = metadata.errorMessage ?? "下载未完成"
+                        if ![.completed, .paused, .failed].contains(metadata.status) {
+                            metadata.status = .paused
+                            metadata.downloadSpeedBytesPerSecond = 0
+                            metadata.downloadProgressNote = "可继续下载"
                         }
                     }
                     return metadata
@@ -96,12 +92,17 @@ final class OfflineDownloadService: ObservableObject {
         }
     }
 
-    private func startIndexed(_ request: OfflineDownloadRequest) {
+    private func startIndexed(_ request: OfflineDownloadRequest, existingID: String? = nil) {
         libraryRevision &+= 1
         ensureDirectory(rootDirectory)
         ensureDirectory(workRootDirectory)
-        let id = stableID(for: request.item, qn: request.qn, audioQn: request.audioQn)
-        activeTasks[id]?.cancel()
+        var root = workRootDirectory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? root.setResourceValues(values)
+        let id = existingID ?? stableID(for: request.item, qn: request.qn, audioQn: request.audioQn)
+        if let existing = entries.first(where: { $0.id == id }),
+           existing.status != .paused && existing.status != .failed { return }
         pendingDownloads.removeAll { $0.metadata.id == id }
         let dir = entryDirectory(id: id, title: request.item.title)
         ensureDirectory(dir)
@@ -136,6 +137,13 @@ final class OfflineDownloadService: ObservableObject {
         metadata.downloadProgressNote = nil
         metadata.indexFileName = indexFileName
         metadata.storageMode = "pending"
+        if let prior = entries.first(where: { $0.id == id }) {
+            metadata = prior
+            metadata.status = .queued
+            metadata.updatedAt = Date()
+            metadata.downloadSpeedBytesPerSecond = 0
+            metadata.errorMessage = nil
+        }
         upsert(metadata)
         writeMetadata(metadata, to: dir)
 
@@ -146,8 +154,8 @@ final class OfflineDownloadService: ObservableObject {
     func pause(_ id: String) {
         pendingDownloads.removeAll { $0.metadata.id == id }
         activeTasks[id]?.cancel()
-        activeTasks[id] = nil
         update(id: id) {
+            $0.downloadSpeedBytesPerSecond = 0
             $0.status = .paused
             $0.updatedAt = Date()
         }
@@ -168,14 +176,15 @@ final class OfflineDownloadService: ObservableObject {
             seasonID: metadata.seasonID,
             isPGC: metadata.sourceType == "pgc"
         )
-        start(OfflineDownloadRequest(
+        guard entries.contains(where: { $0.id == metadata.id }) else { return }
+        startIndexed(OfflineDownloadRequest(
             item: item,
             qn: metadata.qn,
             qnLabel: metadata.qnLabel,
             audioQn: metadata.audioQn,
             audioQnLabel: metadata.audioQnLabel,
             cdn: AppSettings.shared.cdnService.rawValue
-        ))
+        ), existingID: metadata.id)
     }
 
     func delete(_ metadata: OfflineDownloadMetadata) {
@@ -183,10 +192,12 @@ final class OfflineDownloadService: ObservableObject {
         entryRevisions[metadata.id] = UUID()
         pendingDownloads.removeAll { $0.metadata.id == metadata.id }
         activeTasks[metadata.id]?.cancel()
-        activeTasks[metadata.id] = nil
         let dirs = matchingEntryDirectories(for: metadata.id)
         dirs.forEach { try? fileManager.removeItem(at: $0) }
-        try? fileManager.removeItem(at: workDirectory(for: metadata.id))
+        let work = workDirectory(for: metadata.id)
+        // Remove a whole generation at once. Late writers cannot recreate
+        // the directory after deletion or reach the next generation.
+        try? fileManager.removeItem(at: work)
         entries.removeAll { $0.id == metadata.id }
         library[metadata.id] = nil
     }
@@ -283,36 +294,42 @@ final class OfflineDownloadService: ObservableObject {
         metadata initialMetadata: OfflineDownloadMetadata,
         directory: URL
     ) async {
+        defer {
+            activeTasks[initialMetadata.id] = nil
+            scheduleDownloads()
+        }
+        guard !Task.isCancelled else { return }
         var metadata = initialMetadata
+        let workDir = workDirectory(for: metadata.id)
         do {
             metadata.status = .resolving
             metadata.updatedAt = Date()
-            metadata.progress = 0.08
             upsert(metadata)
             writeMetadata(metadata, to: directory)
-
-            let offline = try await CoreClient.shared.perform(priority: .userInitiated) { core in
-                if request.item.isPGC {
-                    return try core.pgcOfflinePlayUrl(
+            func resolve() async throws -> OfflinePlayUrlDTO {
+                return try await CoreClient.shared.perform(priority: .userInitiated) { core in
+                    if request.item.isPGC {
+                        return try core.pgcOfflinePlayUrl(
+                            aid: request.item.aid,
+                            cid: request.item.cid,
+                            epID: request.item.epID,
+                            seasonID: request.item.seasonID,
+                            qn: request.qn,
+                            audioQn: request.audioQn,
+                            cdn: request.cdn
+                        )
+                    }
+                    return try core.offlinePlayUrl(
                         aid: request.item.aid,
+                        bvid: request.item.bvid,
                         cid: request.item.cid,
-                        epID: request.item.epID,
-                        seasonID: request.item.seasonID,
                         qn: request.qn,
                         audioQn: request.audioQn,
                         cdn: request.cdn
                     )
                 }
-                return try core.offlinePlayUrl(
-                    aid: request.item.aid,
-                    bvid: request.item.bvid,
-                    cid: request.item.cid,
-                    qn: request.qn,
-                    audioQn: request.audioQn,
-                    cdn: request.cdn
-                )
             }
-
+            var offline = try await resolve()
             try Task.checkCancellation()
             let trimmedAudioURL = offline.play.audioUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
             let hasSeparateAudio = trimmedAudioURL?.isEmpty == false
@@ -321,7 +338,6 @@ final class OfflineDownloadService: ObservableObject {
                 ? nativeDashVideoFileName
                 : Self.singleStreamFileName(for: offline.play)
             let audioFileName = hasSeparateAudio ? nativeDashAudioFileName : nil
-            let mediaDownloadCount = hasSeparateAudio ? 2 : 1
 
             metadata.qn = offline.play.quality
             metadata.audioQn = offline.play.audioQuality
@@ -339,103 +355,60 @@ final class OfflineDownloadService: ObservableObject {
             metadata.videoFrameRate = offline.play.videoFrameRate
             metadata.videoRange = offline.play.videoRange
             metadata.status = .downloading
-            metadata.progress = 0.18
-            metadata.downloadedBytes = 0
-            metadata.totalBytes = nil
             metadata.downloadSpeedBytesPerSecond = 0
-            metadata.downloadProgressNote = mediaDownloadCount > 1 ? "视频 1/2" : "视频"
+            metadata.downloadProgressNote = nil
             metadata.updatedAt = Date()
             upsert(metadata)
             writeMetadata(metadata, to: directory)
-
-            let workDir = workDirectory(for: metadata.id)
-            try? fileManager.removeItem(at: workDir)
-            ensureDirectory(workDir)
 
             let danmakuMetadata = metadata
             async let danmakuResult: Void = saveDanmaku(metadata: danmakuMetadata, directory: directory)
-            var completedMediaBytes: Int64 = 0
-            var totalMediaBytes: Int64?
-            let progressID = metadata.id
-            let mediaCount = mediaDownloadCount
-            let videoCompletedBefore: Int64 = 0
-            let videoSource = try await Self.downloadFirstAvailable(
-                urls: [offline.play.url] + offline.play.backupUrls,
-                to: workDir.appendingPathComponent(videoFileName),
-                headers: BiliHTTP.headers,
-                progress: { [weak self] progress in
-                    Task { @MainActor [weak self] in
-                        self?.applyDownloadProgress(
-                            id: progressID,
-                            completedBytesBeforeCurrentFile: videoCompletedBefore,
-                            currentFileProgress: progress,
-                            fileIndex: 1,
-                            fileCount: mediaCount,
-                            label: "视频",
-                            baseProgress: 0.18,
-                            mediaProgressSpan: 0.72
-                        )
-                    }
+            let id = metadata.id
+            let downloader = OfflineMediaDownloader(automatic: request.cdn == "auto")
+            var files: [URL] = []
+            for attempt in 0...1 {
+                try Task.checkCancellation()
+                let play = offline.play
+                var inputs = [OfflineMediaDownloader.Input(name: videoFileName,
+                    urls: ([play.url] + play.backupUrls).compactMap(URL.init(string:)),
+                    encoding: "\(metadata.cid)/\(play.quality)/\(play.videoCodec)")]
+                if let audio = play.audioUrl, let audioFileName {
+                    inputs.append(.init(name: audioFileName,
+                        urls: ([audio] + play.audioBackupUrls).compactMap(URL.init(string:)),
+                        encoding: "\(metadata.cid)/\(play.audioQuality)/\(play.audioCodec)"))
                 }
-            )
-            completedMediaBytes += Self.fileSize(at: videoSource)
-            if let currentTotal = entries.first(where: { $0.id == metadata.id })?.totalBytes, currentTotal > 0 {
-                totalMediaBytes = currentTotal
+                do {
+                    files = try await downloader.download(inputs, directory: workDir, destination: directory) { [weak self] progress in
+                        await self?.applyDownloadProgress(id: id, progress: progress)
+                    }
+                    break
+                } catch {
+                    try Task.checkCancellation()
+                    guard attempt == 0, error is ProxyLoaderError || error is URLError else { throw error }
+                    if let network = error as? URLError, [.notConnectedToInternet, .networkConnectionLost].contains(network.code) {
+                        updateMemoryOnly(id: id) { $0.downloadProgressNote = "等待网络恢复"; $0.downloadSpeedBytesPerSecond = 0 }
+                        try await MediaNetwork.shared.waitForConnection()
+                    }
+                    let refreshed = try await resolve()
+                    guard refreshed.play.quality == play.quality, refreshed.play.audioQuality == play.audioQuality,
+                          refreshed.play.videoCodec == play.videoCodec, refreshed.play.audioCodec == play.audioCodec,
+                          (refreshed.play.audioUrl?.isEmpty == false) == hasSeparateAudio else {
+                        throw OfflineDownloadError.message("可用画质或编码已变化，请重新选择")
+                    }
+                    offline = refreshed
+                }
             }
             try Task.checkCancellation()
-
-            metadata.progress = hasSeparateAudio ? 0.55 : 0.82
-            if let latest = entries.first(where: { $0.id == metadata.id }) {
-                metadata.downloadedBytes = latest.downloadedBytes
-                metadata.totalBytes = latest.totalBytes
-                metadata.downloadSpeedBytesPerSecond = latest.downloadSpeedBytesPerSecond
-            }
+            guard files.count == (hasSeparateAudio ? 2 : 1) else { throw ProxyLoaderError.invalidRange }
+            if let latest = entries.first(where: { $0.id == id }) { metadata = latest }
+            metadata.status = .remuxing
+            metadata.downloadSpeedBytesPerSecond = 0
             metadata.updatedAt = Date()
             upsert(metadata)
             writeMetadata(metadata, to: directory)
-
-            var audioSource: URL?
-            if let audioURLString = trimmedAudioURL, !audioURLString.isEmpty {
-                let audioCompletedBefore = completedMediaBytes
-                let audioKnownTotalBefore = totalMediaBytes
-                audioSource = try await Self.downloadFirstAvailable(
-                    urls: [audioURLString] + offline.play.audioBackupUrls,
-                    to: workDir.appendingPathComponent(nativeDashAudioFileName),
-                    headers: BiliHTTP.headers,
-                    progress: { [weak self] progress in
-                        Task { @MainActor [weak self] in
-                            self?.applyDownloadProgress(
-                                id: progressID,
-                                completedBytesBeforeCurrentFile: audioCompletedBefore,
-                                knownTotalBytesBeforeCurrentFile: audioKnownTotalBefore,
-                                currentFileProgress: progress,
-                                fileIndex: 2,
-                                fileCount: mediaCount,
-                                label: "音频",
-                                baseProgress: 0.18,
-                                mediaProgressSpan: 0.72
-                            )
-                        }
-                    }
-                )
-                try Task.checkCancellation()
-                metadata.status = .remuxing
-                metadata.progress = 0.82
-                if let latest = entries.first(where: { $0.id == metadata.id }) {
-                    metadata.downloadedBytes = latest.downloadedBytes
-                    metadata.totalBytes = latest.totalBytes
-                    metadata.downloadSpeedBytesPerSecond = latest.downloadSpeedBytesPerSecond
-                }
-                metadata.updatedAt = Date()
-                upsert(metadata)
-                writeMetadata(metadata, to: directory)
-            }
-
-            try Task.checkCancellation()
-            ensureDirectory(directory)
-            try replaceDownloadedFile(at: videoSource, to: directory.appendingPathComponent(videoFileName))
-            if let audioSource, let audioFileName {
-                try replaceDownloadedFile(at: audioSource, to: directory.appendingPathComponent(audioFileName))
+            try replaceDownloadedFile(at: files[0], to: directory.appendingPathComponent(videoFileName))
+            if let audioFileName {
+                try replaceDownloadedFile(at: files[1], to: directory.appendingPathComponent(audioFileName))
             }
             let index = OfflineMediaIndex(
                 schemaVersion: 1,
@@ -457,6 +430,7 @@ final class OfflineDownloadService: ObservableObject {
             try writeIndex(index, to: directory)
 
             _ = try? await danmakuResult
+            try Task.checkCancellation()
             if let latest = entries.first(where: { $0.id == metadata.id }) {
                 metadata.danmakuStatus = latest.danmakuStatus
                 metadata.downloadedBytes = latest.downloadedBytes
@@ -488,44 +462,19 @@ final class OfflineDownloadService: ObservableObject {
                 }
             }
             try? fileManager.removeItem(at: workDir)
-            activeTasks[metadata.id] = nil
-            AppLog.info("offline", "离线缓存完成", metadata: [
-                "id": metadata.id,
-                "file": metadata.videoFileName,
-                "audioFile": metadata.audioFileName ?? "-",
-                "storageMode": metadata.storageMode ?? "-",
-            ])
-            scheduleDownloads()
-        } catch is CancellationError {
-            if let latest = entries.first(where: { $0.id == metadata.id }) {
-                metadata.progress = latest.progress
-                metadata.downloadedBytes = latest.downloadedBytes
-                metadata.totalBytes = latest.totalBytes
-                metadata.downloadProgressNote = latest.downloadProgressNote
-            }
-            metadata.status = .paused
-            metadata.downloadSpeedBytesPerSecond = 0
-            metadata.updatedAt = Date()
-            upsert(metadata)
-            writeMetadata(metadata, to: directory)
-            activeTasks[metadata.id] = nil
-            scheduleDownloads()
+            AppLog.info("offline", "离线缓存完成", metadata: ["id": metadata.id, "storageMode": storageMode])
         } catch {
-            if let latest = entries.first(where: { $0.id == metadata.id }) {
-                metadata.progress = latest.progress
-                metadata.downloadedBytes = latest.downloadedBytes
-                metadata.totalBytes = latest.totalBytes
-                metadata.downloadProgressNote = latest.downloadProgressNote
-            }
+            // Pause and delete own the visible state. A replacement cannot
+            // start until the cancelled generation has drained all writers.
+            guard !Task.isCancelled else { return }
+            if let latest = entries.first(where: { $0.id == metadata.id }) { metadata = latest }
             metadata.status = .failed
-            metadata.errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            metadata.errorMessage = error.localizedDescription
             metadata.downloadSpeedBytesPerSecond = 0
             metadata.updatedAt = Date()
             upsert(metadata)
             writeMetadata(metadata, to: directory)
-            activeTasks[metadata.id] = nil
             AppLog.error("offline", "离线缓存失败", error: error, metadata: ["id": metadata.id])
-            scheduleDownloads()
         }
     }
 
@@ -555,6 +504,7 @@ final class OfflineDownloadService: ObservableObject {
             let track = try await CoreClient.shared.perform(priority: .utility) { core in
                 try core.danmakuList(cid: metadata.cid, durationSec: duration)
             }
+            try Task.checkCancellation()
             let archive = OfflineDanmakuArchive(
                 schemaVersion: 1,
                 cid: metadata.cid,
@@ -569,6 +519,7 @@ final class OfflineDownloadService: ObservableObject {
                 $0.updatedAt = Date()
             }
         } catch {
+            try Task.checkCancellation()
             update(id: metadata.id) {
                 $0.danmakuStatus = .failed
                 $0.updatedAt = Date()
@@ -592,7 +543,6 @@ final class OfflineDownloadService: ObservableObject {
         var item = entries[idx]
         mutate(&item)
         entries[idx] = item
-        entries.sort { $0.updatedAt > $1.updatedAt }
     }
 
     private func upsert(_ metadata: OfflineDownloadMetadata) {
@@ -622,38 +572,14 @@ final class OfflineDownloadService: ObservableObject {
         }
     }
 
-    private func applyDownloadProgress(
-        id: String,
-        completedBytesBeforeCurrentFile: Int64,
-        knownTotalBytesBeforeCurrentFile: Int64? = nil,
-        currentFileProgress: OfflineDownloadProgress,
-        fileIndex: Int,
-        fileCount: Int,
-        label: String,
-        baseProgress: Double,
-        mediaProgressSpan: Double
-    ) {
-        let downloaded = completedBytesBeforeCurrentFile + currentFileProgress.downloadedBytes
-        let total = knownTotalBytesBeforeCurrentFile.flatMap { known -> Int64? in
-            guard let currentTotal = currentFileProgress.totalBytes, currentTotal > 0 else { return nil }
-            return known + currentTotal
-        } ?? currentFileProgress.totalBytes.map { completedBytesBeforeCurrentFile + $0 }
-        let mediaFraction: Double
-        if let total, total > 0 {
-            mediaFraction = min(1, max(0, Double(downloaded) / Double(total)))
-        } else {
-            let perFile = 1.0 / Double(max(fileCount, 1))
-            let currentFraction = min(1, max(0, Double(currentFileProgress.downloadedBytes) / Double(max(currentFileProgress.totalBytes ?? 0, 1))))
-            mediaFraction = min(1, (Double(fileIndex - 1) * perFile) + currentFraction * perFile)
-        }
-        let progress = min(0.94, max(baseProgress, baseProgress + mediaProgressSpan * mediaFraction))
+    private func applyDownloadProgress(id: String, progress: OfflineMediaDownloader.Progress) {
+        guard !Task.isCancelled, progress.total > 0 else { return }
         updateMemoryOnly(id: id) {
-            $0.status = .downloading
-            $0.progress = progress
-            $0.downloadedBytes = downloaded
-            $0.totalBytes = total
-            $0.downloadSpeedBytesPerSecond = currentFileProgress.speedBytesPerSecond
-            $0.downloadProgressNote = fileCount > 1 ? "\(label) \(fileIndex)/\(fileCount)" : label
+            $0.progress = Double(progress.bytes) / Double(progress.total)
+            $0.downloadedBytes = progress.bytes
+            $0.totalBytes = progress.total
+            $0.downloadSpeedBytesPerSecond = progress.speed
+            $0.downloadProgressNote = "\(progress.concurrency) 路"
             $0.updatedAt = Date()
         }
     }
@@ -672,8 +598,11 @@ final class OfflineDownloadService: ObservableObject {
 
     private func replaceDownloadedFile(at source: URL, to destination: URL) throws {
         ensureDirectory(destination.deletingLastPathComponent())
-        try? fileManager.removeItem(at: destination)
-        try fileManager.moveItem(at: source, to: destination)
+        if fileManager.fileExists(atPath: destination.path) {
+            _ = try fileManager.replaceItemAt(destination, withItemAt: source)
+        } else {
+            try fileManager.moveItem(at: source, to: destination)
+        }
     }
 
     private func writeIndex(_ index: OfflineMediaIndex, to directory: URL) throws {
@@ -765,39 +694,6 @@ final class OfflineDownloadService: ObservableObject {
         }
     }
 
-    private static func downloadFirstAvailable(
-        urls: [String],
-        to destination: URL,
-        headers: [String: String],
-        progress: @escaping @Sendable (OfflineDownloadProgress) -> Void = { _ in }
-    ) async throws -> URL {
-        var lastError: Error?
-        for raw in urls where !raw.isEmpty {
-            guard let url = URL(string: raw) else { continue }
-            do {
-                var request = URLRequest(url: url)
-                for (key, value) in headers {
-                    request.setValue(value, forHTTPHeaderField: key)
-                }
-                let downloader = OfflineProgressDownloader(progress: progress)
-                let (tempURL, response) = try await downloader.download(request)
-                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                    throw OfflineDownloadError.message("HTTP \(http.statusCode)")
-                }
-                try? FileManager.default.removeItem(at: destination)
-                try FileManager.default.moveItem(at: tempURL, to: destination)
-                return destination
-            } catch {
-                lastError = error
-            }
-        }
-        throw lastError ?? OfflineDownloadError.message("没有可下载的地址")
-    }
-
-    private static func fileSize(at url: URL) -> Int64 {
-        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
-        return Int64(values?.fileSize ?? 0)
-    }
 }
 
 enum OfflineDownloadError: LocalizedError {
@@ -806,97 +702,6 @@ enum OfflineDownloadError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .message(let message): return message
-        }
-    }
-}
-
-private final class OfflineProgressDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let progress: @Sendable (OfflineDownloadProgress) -> Void
-    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
-    private var response: URLResponse?
-    private var lastSampleDate = Date()
-    private var lastSampleBytes: Int64 = 0
-    private lazy var session: URLSession = {
-        let configuration = URLSessionConfiguration.default
-        configuration.httpAdditionalHeaders = BiliHTTP.headers
-        configuration.timeoutIntervalForRequest = 20
-        configuration.timeoutIntervalForResource = 60 * 60
-        configuration.waitsForConnectivity = true
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-    }()
-
-    init(progress: @escaping @Sendable (OfflineDownloadProgress) -> Void) {
-        self.progress = progress
-    }
-
-    func download(_ request: URLRequest) async throws -> (URL, URLResponse) {
-        try await withTaskCancellationHandler(operation: {
-            try await withCheckedThrowingContinuation { continuation in
-                self.continuation = continuation
-                let task = session.downloadTask(with: request)
-                task.resume()
-            }
-        }, onCancel: {
-            self.session.invalidateAndCancel()
-        })
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        let now = Date()
-        let elapsed = now.timeIntervalSince(lastSampleDate)
-        let byteDelta = totalBytesWritten - lastSampleBytes
-        let speed = elapsed > 0 ? Double(byteDelta) / elapsed : 0
-        if elapsed >= 0.35 || totalBytesWritten == totalBytesExpectedToWrite {
-            lastSampleDate = now
-            lastSampleBytes = totalBytesWritten
-            progress(OfflineDownloadProgress(
-                downloadedBytes: totalBytesWritten,
-                totalBytes: totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : nil,
-                speedBytesPerSecond: max(0, speed)
-            ))
-        }
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
-    ) {
-        response = downloadTask.response
-        guard let response else {
-            continuation?.resume(throwing: OfflineDownloadError.message("下载响应为空"))
-            continuation = nil
-            session.finishTasksAndInvalidate()
-            return
-        }
-        let temp = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-        do {
-            try? FileManager.default.removeItem(at: temp)
-            try FileManager.default.moveItem(at: location, to: temp)
-            continuation?.resume(returning: (temp, response))
-        } catch {
-            continuation?.resume(throwing: error)
-        }
-        continuation = nil
-        session.finishTasksAndInvalidate()
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didCompleteWithError error: Error?
-    ) {
-        if let error, continuation != nil {
-            continuation?.resume(throwing: error)
-            continuation = nil
-            session.finishTasksAndInvalidate()
         }
     }
 }
@@ -1136,7 +941,12 @@ private struct OfflineCacheRow: View {
             return nil
         }
         let percent = "\(Int((entry.progress * 100).rounded()))%"
-        let speed = formatSpeed(entry.downloadSpeedBytesPerSecond ?? 0)
+        let rate = entry.downloadSpeedBytesPerSecond ?? 0
+        var speed = formatSpeed(rate)
+        if rate > 1, let size = entry.totalBytes, let done = entry.downloadedBytes, size > done {
+            let seconds = Int(ceil(Double(size - done) / rate))
+            speed += " · 剩余 \(seconds / 60)分\(seconds % 60)秒"
+        }
         let bytes = bytesProgressText
         let note = entry.downloadProgressNote?.isEmpty == false ? "\(entry.downloadProgressNote!) · " : ""
         return "\(note)\(percent) · \(speed)\(bytes.map { " · \($0)" } ?? "")"

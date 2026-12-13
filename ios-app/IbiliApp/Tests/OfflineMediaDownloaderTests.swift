@@ -1,0 +1,93 @@
+import Foundation
+import XCTest
+@testable import Ibili
+
+final class OfflineMediaDownloaderTests: XCTestCase {
+    func testRangedHTTPResumeRechecksOnlyDamagedBlocksAndVersionChange() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RangeFixture.self]
+        let loader = ProxyURLLoader(configuration: configuration)
+        let inputs = ["video", "audio"].map {
+            OfflineMediaDownloader.Input(name: $0, urls: [URL(string: "https://example.org/\($0)")!], encoding: $0)
+        }
+        let downloader = OfflineMediaDownloader(loader: loader, blockSize: 8192, automatic: false)
+        let final = directory.appendingPathComponent("final")
+        RangeFixture.reset(version: "a")
+        let files = try await downloader.download(inputs, directory: directory, destination: final) { _ in }
+        XCTAssertEqual(try Data(contentsOf: files[0]), RangeFixture.body)
+        XCTAssertEqual(try Data(contentsOf: files[1]), RangeFixture.body)
+        let handle = try FileHandle(forWritingTo: files[1])
+        try handle.seek(toOffset: 8300)
+        try handle.write(contentsOf: Data([0, 0]))
+        try handle.close()
+        RangeFixture.reset(version: "a")
+        _ = try await downloader.download(inputs, directory: directory, destination: final) { _ in }
+        XCTAssertEqual(try Data(contentsOf: files[1]), RangeFixture.body)
+        XCTAssertEqual(RangeFixture.history.sorted(), ["audio:0-4095", "audio:8192-16383", "video:0-4095"])
+        RangeFixture.reset(version: "b")
+        _ = try await downloader.download(inputs, directory: directory, destination: final) { _ in }
+        XCTAssertTrue(RangeFixture.history.contains("video:8192-16383"))
+        XCTAssertTrue(RangeFixture.history.contains("audio:8192-16383"))
+    }
+
+    func testExpiredURLKeepsPreviousBlocksForNextRun() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RangeFixture.self]
+        let downloader = OfflineMediaDownloader(loader: ProxyURLLoader(configuration: configuration),
+                                                blockSize: 8192, automatic: false)
+        func run(_ suffix: String) async throws -> [URL] {
+            let input = OfflineMediaDownloader.Input(name: "video",
+                urls: [URL(string: "https://example.org/resume?signature=\(suffix)")!], encoding: "avc")
+            return try await downloader.download([input], directory: directory, destination: directory) { _ in }
+        }
+        RangeFixture.reset(version: "stable", failLast: true)
+        do {
+            _ = try await run("old")
+            XCTFail("expired URL should stop this attempt")
+        } catch ProxyLoaderError.httpStatus(403, _) {}
+        RangeFixture.reset(version: "stable")
+        let files = try await run("new")
+        XCTAssertEqual(try Data(contentsOf: files[0]), RangeFixture.body)
+        XCTAssertFalse(RangeFixture.history.contains("resume:4096-8191"))
+        XCTAssertTrue(RangeFixture.history.contains("resume:65536-65542"))
+    }
+}
+
+private final class RangeFixture: URLProtocol {
+    static let body = Data((0..<65543).map { UInt8($0 % 251) })
+    private static let lock = NSLock()
+    private static var requests: [String] = []
+    private static var version = ""
+    private static var failLast = false
+    static var history: [String] { lock.withLock { requests } }
+
+    static func reset(version: String, failLast: Bool = false) {
+        lock.withLock {
+            requests = []
+            self.version = version
+            self.failLast = failLast
+        }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let range = String(request.value(forHTTPHeaderField: "Range")!.dropFirst(6))
+        let bounds = range.split(separator: "-").compactMap { Int($0) }
+        let url = request.url!
+        let (version, fail) = Self.lock.withLock {
+            Self.requests.append(url.lastPathComponent + ":" + range)
+            return (Self.version, Self.failLast && bounds[0] >= 65536)
+        }
+        let response = HTTPURLResponse(url: url, statusCode: fail ? 403 : 206, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Range": "bytes \(range)/\(Self.body.count)", "ETag": version])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !fail { client?.urlProtocol(self, didLoad: Self.body.subdata(in: bounds[0]..<(bounds[1] + 1))) }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}

@@ -27,6 +27,7 @@ xcrun swiftc -swift-version 5 -enable-testing -emit-library -emit-module -module
     "$SOURCES/Features/Search/SearchViewModel.swift" "$SOURCES/Features/Search/SearchTypes.swift" \
     "$SOURCES/Features/Search/RootSearchState.swift" \
     "$SOURCES/Features/Search/SearchCategories.swift" "$SOURCES/Features/VideoDetail/VideoInteractionService.swift" \
+    "$SOURCES/Features/Offline/OfflineMediaDownloader.swift" \
     "$SOURCES/Features/Player/Proxy/MediaTransfer.swift" "$SOURCES/Features/Player/Proxy/ProxyURLLoader.swift" \
     "$SOURCES/Features/Player/Proxy/HLSProxyListener.swift" tools/performance-host/AppLog.swift \
     "$SOURCES/Features/Player/Runtime/PlayerSessionBehavior.swift" \
@@ -47,6 +48,7 @@ xcrun swiftc -swift-version 5 -emit-library -module-name PerformanceTests -I "$O
     -I "$XCTEST_LIBRARIES" -L "$XCTEST_LIBRARIES" -lXCTestSwiftSupport -Xlinker -rpath -Xlinker "$XCTEST_LIBRARIES" \
     -L "$OUTPUT" -lIbili -Xlinker -rpath -Xlinker "$OUTPUT" \
     ios-app/IbiliApp/Tests/PerformanceRequestTests.swift \
+    ios-app/IbiliApp/Tests/OfflineMediaDownloaderTests.swift \
     ios-app/IbiliApp/Tests/MediaTransferTests.swift \
     ios-app/IbiliApp/Tests/HLSProxyListenerTests.swift \
     ios-app/IbiliApp/Tests/ConcurrentPageRequestTests.swift \
