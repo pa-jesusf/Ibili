@@ -287,131 +287,23 @@ fn flatten_dynamic_item(w: DynItemWire) -> Option<DynamicItem> {
     };
 
     let major = dynamic_mod.major.unwrap_or_default();
-    let mut text = dynamic_mod
-        .desc
-        .as_ref()
-        .and_then(|d| d.text.clone())
-        .unwrap_or_default();
-    let mut video: Option<DynamicVideo> = None;
-    let mut live_item: Option<DynamicLive> = None;
-    let mut article: Option<DynamicArticle> = None;
-    let mut images: Vec<DynamicImage> = Vec::new();
-
-    // Order matters: opus → archive → draw → article fallbacks.
-    if let Some(opus) = major.opus {
-        let summary_text = opus
-            .summary
-            .as_ref()
-            .and_then(|s| s.text.clone())
-            .unwrap_or_default();
-        if let Some(s) = opus.summary.and_then(|s| s.text) {
-            if text.is_empty() {
-                text = s;
-            }
-        }
-        if let Some(pics) = opus.pics {
-            for p in pics {
-                images.push(DynamicImage {
-                    url: p.url.unwrap_or_default(),
-                    width: p.width.unwrap_or(0),
-                    height: p.height.unwrap_or(0),
-                });
-            }
-        }
-        article = Some(DynamicArticle {
-            id: extract_article_id(w.id_str.as_deref(), ""),
-            kind: "opus".into(),
-            title: text.clone(),
-            summary: summary_text,
-            cover: images.first().map(|p| p.url.clone()).unwrap_or_default(),
-            jump_url: w
-                .id_str
-                .as_deref()
-                .map(|id| format!("https://www.bilibili.com/opus/{id}"))
-                .unwrap_or_default(),
-            comment_id: 0,
-            comment_type: 17,
-        });
-    }
-    if let Some(arc) = major.archive {
-        let stat = arc.stat.unwrap_or_default();
-        video = Some(DynamicVideo {
-            aid: arc.aid.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0),
-            bvid: arc.bvid.unwrap_or_default(),
-            cid: arc.cid.unwrap_or(0),
-            ep_id: 0,
-            season_id: 0,
-            is_pgc: false,
-            title: arc.title.unwrap_or_default(),
-            cover: arc.cover.unwrap_or_default(),
-            duration_label: arc.duration_text.unwrap_or_default(),
-            stat_label: stat.label,
-            play_label: stat.play.unwrap_or_default(),
-            danmaku_label: stat.danmaku.unwrap_or_default(),
-        });
-    }
-    if let Some(draw) = major.draw {
-        if let Some(items) = draw.items {
-            for p in items {
-                images.push(DynamicImage {
-                    url: p.src.unwrap_or_default(),
-                    width: p.width.unwrap_or(0),
-                    height: p.height.unwrap_or(0),
-                });
-            }
-        }
-    }
-    if let Some(art) = major.article {
-        let title = art.title.unwrap_or_default();
-        if text.is_empty() {
-            text = title.clone();
-        }
-        let first_cover = art
-            .covers
-            .as_ref()
-            .and_then(|c| c.first())
-            .cloned()
-            .unwrap_or_default();
-        if let Some(covers) = art.covers {
-            for url in covers {
-                images.push(DynamicImage {
-                    url,
-                    width: 0,
-                    height: 0,
-                });
-            }
-        }
-        article = Some(DynamicArticle {
-            id: extract_article_id(w.id_str.as_deref(), ""),
-            kind: "read".into(),
-            title,
-            summary: text.clone(),
-            cover: first_cover,
-            jump_url: String::new(),
-            comment_id: 0,
-            comment_type: 12,
-        });
-    }
-    if let Some(pgc) = major.pgc {
-        let stat = pgc.stat.unwrap_or_default();
-        video = Some(DynamicVideo {
-            aid: pgc.aid.unwrap_or(0),
-            bvid: pgc.bvid.unwrap_or_default(),
-            cid: pgc.cid.unwrap_or(0),
-            ep_id: pgc.epid.unwrap_or(0),
-            season_id: pgc.season_id.unwrap_or(0),
-            is_pgc: true,
-            title: pgc.title.unwrap_or_default(),
-            cover: pgc.cover.unwrap_or_default(),
-            duration_label: pgc.sub_type.unwrap_or_default(),
-            stat_label: stat.label,
-            play_label: stat.play.unwrap_or_default(),
-            danmaku_label: stat.danmaku.unwrap_or_default(),
-        });
-    }
-    if let Some(live) = major.live_rcmd.or(major.live) {
-        live_item = live.into_dynamic_live();
-    }
+    let description = dynamic_mod.desc.and_then(|d| d.text).unwrap_or_default();
+    // A PGC entry takes precedence over its archive representation.
+    let video = major
+        .pgc
+        .map(DynamicVideo::from)
+        .or_else(|| major.archive.map(DynamicVideo::from));
+    let live_item = major
+        .live_rcmd
+        .or(major.live)
+        .and_then(DynLiveWire::into_dynamic_live);
+    let (text, mut article, images) = article_content(
+        w.id_str.as_deref(),
+        description,
+        major.opus,
+        major.draw,
+        major.article,
+    );
 
     let orig = w.orig.and_then(|b| flatten_dynamic_item(*b)).map(Box::new);
 
@@ -447,6 +339,129 @@ fn flatten_dynamic_item(w: DynItemWire) -> Option<DynamicItem> {
         comment_type,
         orig,
     })
+}
+
+impl From<DynArchiveWire> for DynamicVideo {
+    fn from(arc: DynArchiveWire) -> Self {
+        let stat = arc.stat.unwrap_or_default();
+        Self {
+            aid: arc.aid.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0),
+            bvid: arc.bvid.unwrap_or_default(),
+            cid: arc.cid.unwrap_or(0),
+            ep_id: 0,
+            season_id: 0,
+            is_pgc: false,
+            title: arc.title.unwrap_or_default(),
+            cover: arc.cover.unwrap_or_default(),
+            duration_label: arc.duration_text.unwrap_or_default(),
+            stat_label: stat.label,
+            play_label: stat.play.unwrap_or_default(),
+            danmaku_label: stat.danmaku.unwrap_or_default(),
+        }
+    }
+}
+
+impl From<DynPgcWire> for DynamicVideo {
+    fn from(pgc: DynPgcWire) -> Self {
+        let stat = pgc.stat.unwrap_or_default();
+        Self {
+            aid: pgc.aid.unwrap_or(0),
+            bvid: pgc.bvid.unwrap_or_default(),
+            cid: pgc.cid.unwrap_or(0),
+            ep_id: pgc.epid.unwrap_or(0),
+            season_id: pgc.season_id.unwrap_or(0),
+            is_pgc: true,
+            title: pgc.title.unwrap_or_default(),
+            cover: pgc.cover.unwrap_or_default(),
+            duration_label: pgc.sub_type.unwrap_or_default(),
+            stat_label: stat.label,
+            play_label: stat.play.unwrap_or_default(),
+            danmaku_label: stat.danmaku.unwrap_or_default(),
+        }
+    }
+}
+
+fn article_content(
+    dynamic_id: Option<&str>,
+    mut text: String,
+    opus: Option<DynOpusWire>,
+    draw: Option<DynDrawWire>,
+    article_wire: Option<DynArticleWire>,
+) -> (String, Option<DynamicArticle>, Vec<DynamicImage>) {
+    let mut article = None;
+    let mut images = Vec::new();
+    // Both modern opus and legacy article modules can occur on a post.
+    // Preserve image order and let an explicit article supply the final link.
+    if let Some(opus) = opus {
+        let summary_text = opus.summary.and_then(|s| s.text).unwrap_or_default();
+        if text.is_empty() {
+            text = summary_text.clone();
+        }
+        if let Some(pics) = opus.pics {
+            for p in pics {
+                images.push(DynamicImage {
+                    url: p.url.unwrap_or_default(),
+                    width: p.width.unwrap_or(0),
+                    height: p.height.unwrap_or(0),
+                });
+            }
+        }
+        article = Some(DynamicArticle {
+            id: extract_article_id(dynamic_id, ""),
+            kind: "opus".into(),
+            title: text.clone(),
+            summary: summary_text,
+            cover: images.first().map(|p| p.url.clone()).unwrap_or_default(),
+            jump_url: dynamic_id
+                .map(|id| format!("https://www.bilibili.com/opus/{id}"))
+                .unwrap_or_default(),
+            comment_id: 0,
+            comment_type: 17,
+        });
+    }
+    if let Some(draw) = draw {
+        if let Some(items) = draw.items {
+            for p in items {
+                images.push(DynamicImage {
+                    url: p.src.unwrap_or_default(),
+                    width: p.width.unwrap_or(0),
+                    height: p.height.unwrap_or(0),
+                });
+            }
+        }
+    }
+    if let Some(art) = article_wire {
+        let title = art.title.unwrap_or_default();
+        if text.is_empty() {
+            text = title.clone();
+        }
+        let first_cover = art
+            .covers
+            .as_ref()
+            .and_then(|c| c.first())
+            .cloned()
+            .unwrap_or_default();
+        if let Some(covers) = art.covers {
+            for url in covers {
+                images.push(DynamicImage {
+                    url,
+                    width: 0,
+                    height: 0,
+                });
+            }
+        }
+        article = Some(DynamicArticle {
+            id: extract_article_id(dynamic_id, ""),
+            kind: "read".into(),
+            title,
+            summary: text.clone(),
+            cover: first_cover,
+            jump_url: String::new(),
+            comment_id: 0,
+            comment_type: 12,
+        });
+    }
+    (text, article, images)
 }
 
 fn extract_article_id(dynamic_id: Option<&str>, fallback: &str) -> String {
@@ -852,6 +867,35 @@ where
 mod tests {
     use super::{flatten_dynamic_item, DynCountWire};
     use serde_json::json;
+
+    #[test]
+    fn mixed_modules_keep_image_order_article_link_and_episode_identity() {
+        let item = flatten_dynamic_item(
+            serde_json::from_value(json!({
+                "id_str":"456", "basic":{"comment_id_str":"22","comment_type":12},
+                "modules":{"module_dynamic":{"major":{
+                    "opus":{"summary":{"text":"summary"},"pics":[{"url":"one"}]},
+                    "article":{"title":"article","covers":["three"]},
+                    "draw":{"items":[{"src":"two"}]},
+                    "archive":{"aid":1}, "pgc":{"aid":2}
+                }}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(item.text, "summary");
+        assert_eq!(item.video.unwrap().aid, 2);
+        assert_eq!(
+            item.images
+                .iter()
+                .map(|i| i.url.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "two", "three"]
+        );
+        let article = item.article.unwrap();
+        assert_eq!(article.comment_id, 22);
+        assert_eq!(article.jump_url, "https://www.bilibili.com/read/cv456");
+    }
 
     #[test]
     fn dynamic_video_stats_preserve_formatted_play_and_danmaku_for_archive_and_pgc() {
