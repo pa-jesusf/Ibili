@@ -871,7 +871,7 @@ struct PlayerView: View {
                             // Local-echo into the live renderer so the user
                             // sees their bullet immediately. Frame styling is
                             // handled inside the canvas based on `isSelf`.
-                            danmaku.appendLive(echo)
+                            danmaku.appendLocalEcho(echo)
                         }
                     )
                 case .danmakuStyle:

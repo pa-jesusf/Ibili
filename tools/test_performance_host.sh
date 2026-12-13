@@ -39,7 +39,7 @@ xcrun swiftc -swift-version 5 -enable-testing -emit-library -emit-module -module
     "$SOURCES/Features/Player/Runtime/PlayerTimeControlObservation.swift" \
     "$SOURCES/Features/Player/Runtime/PlayerItemReadiness.swift" \
     "$SOURCES/Features/Player/Runtime/PlayerNowPlayingCoordinator.swift" \
-    "$SOURCES/Features/Player/DanmakuBulletLayer.swift" \
+    "$SOURCES/Features/Player/DanmakuTimeline.swift" "$SOURCES/Features/Player/DanmakuBulletLayer.swift" \
     "$SOURCES/App/AppVersion.swift" \
     "$SOURCES/Features/Player/SponsorBlockTypes.swift" \
     "$SOURCES/Features/Player/SponsorBlockRepository.swift" \

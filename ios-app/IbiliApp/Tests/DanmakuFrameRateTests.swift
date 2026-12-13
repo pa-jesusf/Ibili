@@ -96,6 +96,24 @@ final class DanmakuLaneAllocatorTests: XCTestCase {
 
 @MainActor
 final class DanmakuSynchronizedLayerTests: XCTestCase {
+    func testPausedLiveMessagesDoNotAccumulateButLocalEchoCanReplay() async throws {
+        let canvas = DanmakuCanvasView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
+        let window = mount(canvas)
+        defer { window.isHidden = true }
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: AVMutableComposition()))
+        canvas.attach(player)
+        canvas.layoutIfNeeded()
+        await Task.yield()
+        await Task.yield()
+        let sync = try XCTUnwrap(canvas.layer.sublayers?.compactMap { $0 as? AVSynchronizedLayer }.first)
+        let item = DanmakuItemDTO(timeSec: 0, mode: 1, color: 0xFFFFFF, fontSize: 25, text: "test")
+        canvas.displayLive(repeatElement(item, count: 1000))
+        canvas.appendLocalEcho(item)
+        canvas.laneCount += 1
+        XCTAssertEqual(sync.sublayers?.flatMap { $0.sublayers ?? [] }.count, 1)
+        canvas.detach()
+    }
+
     func testDenseBurstMaterializesEveryDanmaku() async throws {
         let canvas = DanmakuCanvasView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
         let window = mount(canvas)

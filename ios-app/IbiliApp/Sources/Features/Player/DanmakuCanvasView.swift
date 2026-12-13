@@ -209,6 +209,8 @@ final class DanmakuCanvasView: UIView {
     private var cursor = 0
     private var laneAllocator = DanmakuLaneAllocator(laneCount: 14)
     private var activeLayers: [ActiveLayer] = []
+    // Only the on-screen live window is needed to rebuild layers after rotation.
+    private var liveWindow: [(item: DanmakuItemDTO, start: Double, end: Double)] = []
     private var layerPool: [DanmakuBulletLayer] = []
     private var lastObservedPlaybackTime: Double?
 
@@ -342,26 +344,36 @@ final class DanmakuCanvasView: UIView {
     // MARK: Public API
 
     func setItems(_ items: [DanmakuItemDTO]) {
-        sourceItems = items
+        liveWindow.removeAll()
+        sourceItems = DanmakuTimeline.ordered(items)
         rebuildTrack(clearTextCaches: true)
     }
 
     func mergeItems(_ items: [DanmakuItemDTO]) {
         guard !items.isEmpty else { return }
-        let sortedItems = items.sorted { $0.timeSec < $1.timeSec }
-        sourceItems = Self.mergingSortedDanmaku(sourceItems, with: sortedItems)
-        all = Self.mergingSortedDanmaku(all, with: sortedItems.filter(shouldInclude))
+        let sortedItems = DanmakuTimeline.ordered(items)
+        sourceItems = DanmakuTimeline.merge(sourceItems, with: sortedItems)
+        all = DanmakuTimeline.merge(all, with: sortedItems.filter(shouldInclude))
         resynchronizePresentation()
     }
 
-    func appendLive(_ item: DanmakuItemDTO) {
-        guard isRenderingActive else { return }
-        let sourceInsert = sourceItems.firstIndex(where: { $0.timeSec > item.timeSec }) ?? sourceItems.count
-        sourceItems.insert(item, at: sourceInsert)
-        guard shouldInclude(item) else { return }
+    /// Live events have no seekable timestamp. The chat list continues to receive
+    /// messages during stalls, but a frozen media clock must not accumulate layers.
+    func displayLive(_ items: some Sequence<DanmakuItemDTO>) {
+        guard isRenderingActive, player?.timeControlStatus == .playing else { return }
+        let now = resolvedPlaybackTime()
+        for item in items where shouldInclude(item) {
+            if let end = materialize(item, startTime: now, currentTime: now) {
+                liveWindow.append((item, now, end))
+            }
+        }
+    }
 
-        let allInsert = all.firstIndex(where: { $0.timeSec > item.timeSec }) ?? all.count
-        all.insert(item, at: allInsert)
+    func appendLocalEcho(_ item: DanmakuItemDTO) {
+        guard isRenderingActive else { return }
+        _ = DanmakuTimeline.insertEcho(item, into: &sourceItems)
+        guard shouldInclude(item) else { return }
+        let allInsert = DanmakuTimeline.insertEcho(item, into: &all)
         if allInsert <= cursor {
             cursor += 1
         }
@@ -443,6 +455,7 @@ final class DanmakuCanvasView: UIView {
 
     private func installSynchronizedLayer(for item: AVPlayerItem?) {
         removeTimeJumpObserver()
+        liveWindow.removeAll()
         recycleAllActiveLayers()
         synchronizedLayer?.removeFromSuperlayer()
         synchronizedLayer = nil
@@ -480,6 +493,10 @@ final class DanmakuCanvasView: UIView {
         let now = explicitTime ?? resolvedPlaybackTime()
         recycleAllActiveLayers()
         laneAllocator = DanmakuLaneAllocator(laneCount: laneCount)
+        liveWindow.removeAll { $0.end <= now || $0.start > now }
+        for event in liveWindow where shouldInclude(event.item) {
+            materialize(event.item, startTime: event.start, currentTime: now)
+        }
         cursor = lowerBound(of: Float(max(0, now - resynchronizationLookBehind)))
         scheduleItems(through: now + schedulingLookAhead, currentTime: now)
         lastObservedPlaybackTime = now
@@ -497,12 +514,13 @@ final class DanmakuCanvasView: UIView {
         }
     }
 
+    @discardableResult
     private func materialize(
         _ item: DanmakuItemDTO,
         startTime: Double,
         currentTime: Double
-    ) {
-        guard synchronizedLayer != nil else { return }
+    ) -> Double? {
+        guard synchronizedLayer != nil else { return nil }
 
         let mode: DanmakuMode
         let displayText: String
@@ -517,7 +535,7 @@ final class DanmakuCanvasView: UIView {
             displayText = item.text
             duration = staticDuration
         case 7:
-            guard let descriptor = SpecialDanmakuDescriptor.parse(rawText: item.text) else { return }
+            guard let descriptor = SpecialDanmakuDescriptor.parse(rawText: item.text) else { return nil }
             mode = .special(descriptor)
             displayText = descriptor.text
             duration = descriptor.displayDuration
@@ -550,7 +568,7 @@ final class DanmakuCanvasView: UIView {
             lane = 0
         }
 
-        guard isCurrentlyRelevant else { return }
+        guard isCurrentlyRelevant else { return nil }
 
         let bulletLayer = dequeueLayer()
         let scale = resolvedContentsScale()
@@ -596,6 +614,7 @@ final class DanmakuCanvasView: UIView {
             endTime: endTime,
             seekSeconds: PlaybackTimecode.firstValid(in: displayText, duration: player?.currentItem?.duration.seconds ?? 0)
         ))
+        return endTime
     }
 
     // MARK: Animation construction
@@ -1011,16 +1030,13 @@ final class DanmakuCanvasView: UIView {
     }
 
     private func recycleExpiredLayers(at currentTime: Double) {
-        var survivors: [ActiveLayer] = []
-        survivors.reserveCapacity(activeLayers.count)
-        for active in activeLayers {
-            if active.endTime < currentTime - recycleGrace {
-                recycle(active.layer)
-            } else {
-                survivors.append(active)
-            }
+        liveWindow.removeAll { $0.end <= currentTime }
+        let expiration = currentTime - recycleGrace
+        activeLayers.removeAll { active in
+            guard active.endTime < expiration else { return false }
+            recycle(active.layer)
+            return true
         }
-        activeLayers = survivors
     }
 
     private func recycleAllActiveLayers() {
@@ -1107,38 +1123,5 @@ final class DanmakuCanvasView: UIView {
             }
         }
         return lower
-    }
-
-    private static func mergingSortedDanmaku(
-        _ lhs: [DanmakuItemDTO],
-        with rhs: [DanmakuItemDTO]
-    ) -> [DanmakuItemDTO] {
-        var merged: [DanmakuItemDTO] = []
-        merged.reserveCapacity(lhs.count + rhs.count)
-        var lhsIndex = 0
-        var rhsIndex = 0
-        var seen = Set<String>()
-
-        func key(_ item: DanmakuItemDTO) -> String {
-            "\(item.timeSec)|\(item.mode)|\(item.color)|\(item.fontSize)|\(item.midHash)|\(item.text)"
-        }
-
-        func appendIfNeeded(_ item: DanmakuItemDTO) {
-            if seen.insert(key(item)).inserted {
-                merged.append(item)
-            }
-        }
-
-        while lhsIndex < lhs.count || rhsIndex < rhs.count {
-            if rhsIndex >= rhs.count
-                || (lhsIndex < lhs.count && lhs[lhsIndex].timeSec <= rhs[rhsIndex].timeSec) {
-                appendIfNeeded(lhs[lhsIndex])
-                lhsIndex += 1
-            } else {
-                appendIfNeeded(rhs[rhsIndex])
-                rhsIndex += 1
-            }
-        }
-        return merged
     }
 }

@@ -33,8 +33,12 @@ final class DanmakuController {
     /// track. Used by the local-echo path after a successful send so
     /// the user immediately sees their own bullet on screen — also
     /// flagged with `isSelf=true` so the renderer can frame it.
-    func appendLive(_ item: DanmakuItemDTO) {
-        prepareCanvas().appendLive(item)
+    func appendLocalEcho(_ item: DanmakuItemDTO) {
+        prepareCanvas().appendLocalEcho(item)
+    }
+
+    func displayLive(_ items: some Sequence<DanmakuItemDTO>) {
+        canvasView?.displayLive(items)
     }
 
     func attach(_ player: AVPlayer) {

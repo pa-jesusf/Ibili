@@ -485,7 +485,7 @@ struct LiveRoomView: View {
         let selfMID = CoreClient.shared.sessionSnapshot().mid
         let stream = LiveDanmakuStream(roomID: route.roomID, selfMID: selfMID) { events in
             guard generation == lifecycleGeneration else { return }
-            for event in events { danmaku.appendLive(event.item) }
+            danmaku.displayLive(events.lazy.map(\.item))
             appendDanmakuMessages(events.map(\.message))
         }
         danmakuStream = stream

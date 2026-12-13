@@ -2,6 +2,22 @@ import XCTest
 @testable import Ibili
 
 final class SharedInfrastructureTests: XCTestCase {
+    func testDanmakuMergeKeepsFirstOccurrenceAndSeparatesTimestampsAndFields() {
+        func item(_ time: Float, _ text: String, hash: String = "u", echo: Bool = false) -> DanmakuItemDTO {
+            DanmakuItemDTO(timeSec: time, mode: 1, color: 0, fontSize: 25,
+                           text: text, midHash: hash, isSelf: echo)
+        }
+        var original = DanmakuTimeline.ordered([item(2, "c"), item(1, "b|c", echo: true)])
+        XCTAssertEqual(DanmakuTimeline.insertEcho(item(1, "mine"), into: &original), 1)
+        let merged = DanmakuTimeline.merge(original, with: [
+            item(0, "first"), item(1, "b|c"), item(1, "c", hash: "u|b"),
+            item(1, "mine"), item(2, "c"), item(2, "mine"),
+        ])
+        XCTAssertEqual(merged.map(\.text), ["first", "b|c", "mine", "c", "c", "mine"])
+        XCTAssertTrue(merged[1].isSelf)
+        XCTAssertEqual(merged.map(\.timeSec), [0, 1, 1, 1, 2, 2])
+    }
+
     private struct Row: Identifiable, Hashable { let id: Int; var text: String }
 
     func testCollectionVersionSkipsProducerAndReportsOnlyChangedRows() {
