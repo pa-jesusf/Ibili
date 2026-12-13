@@ -256,6 +256,15 @@ struct SettingsView: View {
             }
 
             Section {
+                Toggle("正常播放", isOn: $settings.autoPiP)
+                Toggle("投屏播放", isOn: $settings.autoPiPCasting)
+            } header: {
+                Text("自动小窗")
+            } footer: {
+                Text("播放视频时，离开播放页后在应用内显示小窗。视频直投时由电视继续播放。切到其他应用时，系统会在支持的情况下开启画中画。")
+            }
+
+            Section {
                 Picker("视频编号显示", selection: Binding(
                     get: { settings.videoIdDisplay },
                     set: { settings.videoIdDisplay = $0 }

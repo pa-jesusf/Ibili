@@ -166,6 +166,8 @@ struct RootView: View {
                         .tint(IbiliTheme.accent)
                         .zIndex(1)
                 }
+                PlayerFloatingOverlay()
+                    .zIndex(2)
             }
             .onChange(of: usesSplit) { splitActive in
                 if splitActive {

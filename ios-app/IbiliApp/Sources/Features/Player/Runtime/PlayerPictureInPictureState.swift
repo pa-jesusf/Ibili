@@ -1,5 +1,14 @@
 import Foundation
 
+struct PlayerAutoPiPSettings: Equatable {
+    var normal = false
+    var casting = true
+
+    func enabled(externalPlayback: Bool, mirrored: Bool) -> Bool {
+        externalPlayback || mirrored ? casting : normal
+    }
+}
+
 /// A page may appear before its network-backed video layer is mounted. The
 /// two events must agree on ownership, regardless of which happens first.
 struct PlayerInlinePresentationState {
@@ -14,7 +23,7 @@ struct PlayerInlinePresentationState {
 }
 
 struct PlayerPictureInPictureState {
-    enum Mode { case automatic, manual }
+    enum Mode { case automatic, manual, floating }
     private(set) var mode: Mode?
     private(set) var isRetainingSession = false
     private(set) var isStopping = false

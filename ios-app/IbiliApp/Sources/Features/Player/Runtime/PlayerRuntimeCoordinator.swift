@@ -1,7 +1,8 @@
 import Foundation
+import Combine
 
 @MainActor
-final class PlayerRuntimeCoordinator {
+final class PlayerRuntimeCoordinator: ObservableObject {
     static let shared = PlayerRuntimeCoordinator()
     private static let prepareGrace: TimeInterval = 0.28
     private static let teardownGrace: TimeInterval = 2.0
@@ -10,6 +11,7 @@ final class PlayerRuntimeCoordinator {
     private var pendingPreparationWork: [PlayerSessionID: DispatchWorkItem] = [:]
     private var pendingTeardownWork: [PlayerSessionID: DispatchWorkItem] = [:]
     private var pendingTeardownTokens: [PlayerSessionID: UUID] = [:]
+    @Published private(set) var floatingPlayer: PlayerViewModel?
     private var pictureInPictureRouteID: PlayerSessionID?
     private var pictureInPictureSnapshot: DeepLinkRouter.SessionSnapshot?
     private var hasSynchronizedForegroundRoute = false
@@ -35,9 +37,13 @@ final class PlayerRuntimeCoordinator {
             cancelPendingTeardown(for: routeID)
             pictureInPictureRouteID = routeID
             pictureInPictureSnapshot = snapshot
+            if let vm = viewModels[routeID], vm.pictureInPicture.isFloating {
+                floatingPlayer = vm
+            }
         } else if pictureInPictureRouteID == routeID {
             pictureInPictureRouteID = nil
             pictureInPictureSnapshot = nil
+            floatingPlayer = nil
         }
     }
 
@@ -51,7 +57,15 @@ final class PlayerRuntimeCoordinator {
         viewModel.prepareForDismissal()
     }
 
-    func prepareForNavigationPush() {
+    // Capture the path while the outgoing player is still its last element.
+    // Only committed navigation can retain playback, never onDisappear.
+    func prepareForNavigationAway(from routeID: PlayerSessionID?) {
+        guard let routeID, routeID == foregroundRouteID, pictureInPictureRouteID == nil else { return }
+        viewModels[routeID]?.startAutomaticMiniPlayerIfNeeded()
+    }
+
+    func prepareForNavigationPush(leavingForMedia: Bool) {
+        if !leavingForMedia { prepareForNavigationAway(from: foregroundRouteID) }
         guard let foregroundRouteID else { return }
         // Revoke focus before mutating the path: AVKit may pause while
         // SwiftUI is processing that mutation, before onChange synchronizes it.

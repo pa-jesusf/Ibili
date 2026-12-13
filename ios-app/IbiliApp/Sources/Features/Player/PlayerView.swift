@@ -880,7 +880,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             engineIsAlive: engineAlive,
             sourceIsOffline: isCurrentSourceOffline,
             itemHasFailed: trackedItem?.status == .failed,
-            presentationNeedsRecovery: presentationNeedsRecovery
+            presentationNeedsRecovery: presentationNeedsRecovery && !trackedPlayer.isExternalPlaybackActive
         )
         switch recoveryAction {
         case .none:
@@ -1209,6 +1209,12 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         currentVideoSizeHint = nil
         pendingResumeMs = nil
         pendingResumeIsLocal = false
+    }
+
+    func startAutomaticMiniPlayerIfNeeded() {
+        guard !isClosing, !isPlaybackCompleted, isVideoReady, behaviorState.interfaceIsActive,
+              shouldHoldAudioSession, !interactiveVideo.isBlocking, player?.rate ?? 0 > 0 else { return }
+        pictureInPicture.startFloatingIfEnabled()
     }
 
     func prepareForDismissal() {
@@ -2693,6 +2699,7 @@ struct PlayerView: View {
     @StateObject private var pageScrollContext = InterruptibleScrollContext()
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var router: DeepLinkRouter
+    @Environment(\.dismissPlayerHost) private var dismissPlayerHost
     @Environment(\.isInPlayerHostNavigation) private var isInPlayerHostNavigation
     @Environment(\.rootContentNavigation) private var rootNavigation
     @Environment(\.scenePhase) private var scenePhase
@@ -2722,6 +2729,7 @@ struct PlayerView: View {
         let transition = onPictureInPictureTransition
         let restore = onPictureInPictureRestore
         let routeID = vm.currentSessionID
+        vm.pictureInPicture.updateAutomaticStart(settings.autoPiPSettings)
         vm.pictureInPicture.isRouteForeground = {
             PlayerRuntimeCoordinator.shared.isForeground(routeID: routeID)
         }
@@ -3233,6 +3241,9 @@ struct PlayerView: View {
                 "activeSheet": newValue ?? "nil",
             ])
         }
+        .onChange(of: settings.autoPiPSettings) { value in
+            vm.pictureInPicture.updateAutomaticStart(value)
+        }
         .onChange(of: settings.completionBehavior) { newValue in
             logPlayerMenu("播放完行为状态已观察到变化", metadata: [
                 "value": newValue.rawValue,
@@ -3501,7 +3512,15 @@ struct PlayerView: View {
     @ToolbarContentBuilder
     private var playerToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
-            PlayerToolbarPictureInPicture(coordinator: vm.pictureInPicture)
+            PlayerToolbarPictureInPicture(coordinator: vm.pictureInPicture) {
+                if !isInPlayerHostNavigation {
+                    rootNavigation.minimizePlayer()
+                } else if router.path.count > 1 {
+                    router.minimizePlayer()
+                } else {
+                    dismissPlayerHost()
+                }
+            }
             PlayerToolbarDanmaku(
                 danmakuEnabled: $settings.danmakuEnabled,
                 isEnabled: vm.player != nil,

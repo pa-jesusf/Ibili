@@ -2,6 +2,38 @@ import XCTest
 @testable import Ibili
 
 final class PlayerPictureInPictureTests: XCTestCase {
+    func testAutoPiPDefaultsAndIndependentRouteChoices() {
+        let defaults = PlayerAutoPiPSettings()
+        XCTAssertFalse(defaults.enabled(externalPlayback: false, mirrored: false))
+        XCTAssertTrue(defaults.enabled(externalPlayback: true, mirrored: false))
+        XCTAssertTrue(defaults.enabled(externalPlayback: false, mirrored: true))
+        for normal in [true, false] {
+            for casting in [true, false] {
+                let setting = PlayerAutoPiPSettings(normal: normal, casting: casting)
+                XCTAssertEqual(setting.enabled(externalPlayback: false, mirrored: false), normal)
+                XCTAssertEqual(setting.enabled(externalPlayback: true, mirrored: false), casting)
+                XCTAssertEqual(setting.enabled(externalPlayback: false, mirrored: true), casting)
+            }
+        }
+    }
+
+    func testFloatingPlaybackSurvivesNavigationAndClosesWithoutAutoRestore() {
+        var pip = PlayerPictureInPictureState()
+        var playback = PlayerSessionBehaviorState()
+        playback.apply(.interfaceActivated)
+        playback.apply(.interfaceDidAppear)
+        pip.begin(.floating)
+        playback.apply(.pictureInPictureTransition(.started))
+        playback.apply(.interfaceDeactivated)
+        XCTAssertTrue(pip.isRetainingSession)
+        XCTAssertFalse(pip.shouldRestoreOnForeground)
+        XCTAssertTrue(playback.shouldHoldAudioSession)
+        playback.apply(.pictureInPictureWillStop)
+        playback.apply(.pictureInPictureTransition(.stopped(pip.finish())))
+        XCTAssertEqual(playback.intent, .pause)
+        XCTAssertFalse(playback.shouldHoldAudioSession)
+    }
+
     func testSlowSourceMountAndLateOldPageDisappearanceKeepCorrectAppearanceOwner() {
         let first = UUID(), replacement = UUID()
         var inline = PlayerInlinePresentationState()

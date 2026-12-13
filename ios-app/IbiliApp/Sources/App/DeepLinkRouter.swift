@@ -551,6 +551,7 @@ final class DeepLinkRouter: ObservableObject {
 
     func closeSession() {
         NavigationTrace.log("Router closeSession", metadata: routerTraceMetadata(reason: "closeSession"), includeStack: true)
+        PlayerRuntimeCoordinator.shared.prepareForNavigationAway(from: foregroundPlayerRouteID)
         prepareCurrentRootForReplacement()
         path.removeAll()
         pending = nil
@@ -587,10 +588,19 @@ final class DeepLinkRouter: ObservableObject {
         pending?.id == id || path.contains { $0.id == id }
     }
 
+    func minimizePlayer() {
+        var next = path
+        while next.last?.playerRoute != nil || next.last?.liveRoute != nil { next.removeLast() }
+        replacePathFromNavigation(next, allowsClosingSession: true)
+    }
+
     func popLastRoute() {
         guard path.count > 1 else {
             NavigationTrace.log("Router popLastRoute 被忽略", metadata: routerTraceMetadata(reason: "popIgnored"), includeStack: true)
             return
+        }
+        if path.dropLast().last?.playerRoute == nil, path.dropLast().last?.liveRoute == nil {
+            PlayerRuntimeCoordinator.shared.prepareForNavigationAway(from: foregroundPlayerRouteID)
         }
         let route = path.removeLast()
         NavigationTrace.log("Router popLastRoute", metadata: routerTraceMetadata(reason: "pop").merging([
@@ -617,6 +627,9 @@ final class DeepLinkRouter: ObservableObject {
         }
         let oldPath = path
         let removedRoutes = oldPath.filter { old in !newPath.contains(where: { $0.id == old.id }) }
+        if newPath.count < oldPath.count, newPath.last?.playerRoute == nil, newPath.last?.liveRoute == nil {
+            PlayerRuntimeCoordinator.shared.prepareForNavigationAway(from: foregroundPlayerRouteID)
+        }
         path = newPath
         for route in removedRoutes {
             prepareRouteForDismissal(route)
@@ -878,7 +891,7 @@ final class DeepLinkRouter: ObservableObject {
             "transitionBoundary": "same-world",
             "expectedToolbarMorph": "true",
         ]) { current, _ in current }, includeStack: true)
-        PlayerRuntimeCoordinator.shared.prepareForNavigationPush()
+        PlayerRuntimeCoordinator.shared.prepareForNavigationPush(leavingForMedia: route.playerRoute != nil || route.liveRoute != nil)
         if path.isEmpty {
             pending = route.rootRoute
         }

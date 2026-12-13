@@ -37,6 +37,73 @@ final class PlayerLifecycleTests: XCTestCase {
         XCTAssertEqual(player.defaultRate, 1.5)
     }
 
+    func testCastingMinimizesEvenWhenSystemPiPIsUnavailableAndAutoIsOff() throws {
+        let player = LifecyclePlayer()
+        player.casting = true
+        let vm = PlayerViewModel(initialPlayer: player)
+        defer { vm.teardown() }
+        let pip = vm.pictureInPicture
+        let host = PlayerInlineHostController()
+        host.loadViewIfNeeded()
+        let overlay = try XCTUnwrap(host.playback.contentOverlayView)
+        pip.attach(player: player, in: host, overlay: overlay, ownerID: UUID())
+        pip.onTransition = { [weak vm] in vm?.handle(.pictureInPictureTransition($0)) }
+        vm.handle(.interfaceActivated)
+        vm.handle(.interfaceDidAppear)
+        pip.updateAutomaticStart(.init(normal: true, casting: false))
+        pip.startFloatingIfEnabled()
+        XCTAssertFalse(pip.isActive)
+        var minimized = false
+        pip.toggle {
+            minimized = true
+            vm.prepareForDismissal()
+        }
+        pip.detach(from: host)
+        XCTAssertTrue(minimized)
+        XCTAssertTrue(vm.isPictureInPictureActive)
+        XCTAssertTrue(pip.isFloating)
+        XCTAssertGreaterThan(player.rate, 0)
+        pip.closeFloating()
+        XCTAssertFalse(vm.isPictureInPictureActive)
+        XCTAssertEqual(player.rate, 0)
+    }
+
+    func testAutomaticCastWindowSurvivesDetachAndRestoresTheSamePlayer() throws {
+        let player = LifecyclePlayer()
+        player.casting = true
+        let pip = PlayerPictureInPictureCoordinator()
+        let host = PlayerInlineHostController(), next = PlayerInlineHostController()
+        let firstID = UUID(), nextID = UUID()
+        var transitions: [PlayerPictureInPictureTransition] = []
+        pip.onTransition = { transitions.append($0) }
+        for controller in [host, next] { controller.loadViewIfNeeded() }
+        pip.attach(player: player, in: host, overlay: try XCTUnwrap(host.playback.contentOverlayView), ownerID: firstID)
+        pip.inlineDidAppear(ownerID: firstID)
+        pip.startFloatingIfEnabled()
+        pip.startFloatingIfEnabled()
+        pip.inlineDidDisappear(ownerID: firstID)
+        pip.detach(from: host)
+        XCTAssertTrue(pip.isFloating)
+        pip.isRouteForeground = { true }
+        pip.attach(player: player, in: next, overlay: try XCTUnwrap(next.playback.contentOverlayView), ownerID: nextID)
+        pip.inlineDidAppear(ownerID: nextID)
+        XCTAssertFalse(pip.isActive)
+        XCTAssertTrue((next.view.subviews.first?.layer as? AVPlayerLayer)?.player === player)
+        XCTAssertEqual(transitions, [.started, .stopped(.restored)])
+    }
+
+    func testMinimizingAStackOfPlayersDoesNotRevealAnotherPlayer() {
+        let router = DeepLinkRouter()
+        router.open(DeepLinkRouter.makeShell(aid: 35, bvid: "BV35"))
+        router.openUserSpace(mid: 2)
+        router.open(DeepLinkRouter.makeShell(aid: 36, bvid: "BV36"))
+        router.open(DeepLinkRouter.makeShell(aid: 37, bvid: "BV37"))
+        router.minimizePlayer()
+        XCTAssertEqual(router.path.count, 2)
+        XCTAssertNil(router.foregroundPlayerRouteID)
+        XCTAssertEqual(router.currentItem?.aid, 35)
+    }
+
     func testOpeningUnloadedDestinationKeepsExistingPictureInPicturePlaying() {
         let player = LifecyclePlayer()
         let existing = PlayerViewModel(initialPlayer: player)
@@ -217,6 +284,8 @@ final class PlayerLifecycleTests: XCTestCase {
 }
 
 private final class LifecyclePlayer: AVPlayer {
+    var casting = false
+    override var isExternalPlaybackActive: Bool { casting }
     var seekSubmitted: (() -> Void)?
     private var seekCompletion: ((Bool) -> Void)?
     private var storedRate: Float = 0

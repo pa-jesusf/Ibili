@@ -139,6 +139,7 @@ enum RootContentRoute: Hashable {
 struct RootContentNavigationActions {
     var open: (RootContentRoute) -> Void = { _ in }
     var replaceCurrent: (RootContentRoute) -> Void = { _ in }
+    var minimizePlayer: () -> Void = {}
 
     @MainActor
     func openPlayer(_ item: FeedItemDTO,
@@ -444,12 +445,22 @@ struct RootContentNavigationStack<Root: View>: View {
                     "transitionBoundary": "same-world",
                     "expectedToolbarMorph": "true",
                 ].merging(route.navigationTraceMetadata) { current, _ in current }, includeStack: true)
-                PlayerRuntimeCoordinator.shared.prepareForNavigationPush()
+                PlayerRuntimeCoordinator.shared.prepareForNavigationPush(leavingForMedia: route.playerRoute != nil || route.liveRoute != nil)
                 path.append(route)
                 syncMediaSessions()
             },
             replaceCurrent: { route in
                 replaceCurrentRoute(with: route)
+            },
+            minimizePlayer: {
+                // Revealing an older player here would immediately replace the
+                // floating session. Return to the nearest non-media page.
+                let oldPath = path
+                var next = oldPath
+                while next.last?.playerRoute != nil || next.last?.liveRoute != nil { next.removeLast() }
+                path = next
+                prepareRemovedMediaRoutes(from: oldPath, to: next)
+                syncMediaSessions()
             }
         )
     }
@@ -471,6 +482,9 @@ struct RootContentNavigationStack<Root: View>: View {
                     "newPath": NavigationTrace.rootContentPathSummary(newPath),
                 ], includeStack: true)
                 guard accepted else { return }
+                if newPath.count < oldPath.count, newPath.last?.playerRoute == nil, newPath.last?.liveRoute == nil {
+                    PlayerRuntimeCoordinator.shared.prepareForNavigationAway(from: oldPath.last?.playerRoute?.id)
+                }
                 path = newPath
                 prepareRemovedMediaRoutes(from: oldPath, to: newPath)
                 syncMediaSessions()

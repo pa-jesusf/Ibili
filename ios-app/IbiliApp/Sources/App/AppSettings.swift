@@ -198,6 +198,13 @@ final class AppSettings: ObservableObject {
     /// the new "highest available" behaviour.
     @AppStorage("ibili.player.preferredAudioQnMigrated") private var preferredAudioQnMigrated: Bool = false
     /// Whether to show danmaku overlay during playback.
+    @AppStorage("ibili.player.autoPiP") var autoPiP = PlayerAutoPiPSettings().normal
+    @AppStorage("ibili.player.autoPiPCasting") var autoPiPCasting = PlayerAutoPiPSettings().casting
+
+    var autoPiPSettings: PlayerAutoPiPSettings {
+        PlayerAutoPiPSettings(normal: autoPiP, casting: autoPiPCasting)
+    }
+
     @AppStorage("ibili.player.danmakuEnabled") var danmakuEnabled: Bool = true
     /// Show a transient "长按可发送弹幕" hint when danmaku is enabled.
     /// Off ⇒ user has acknowledged it and doesn't want to be reminded.

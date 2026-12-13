@@ -17,6 +17,8 @@ final class PlayerPlaybackCoordinator {
             // PiP alive if the new page is still resolving or fails to load.
             if active?.isPictureInPictureActive == true, viewModel.player == nil { return }
             let priorActive = active
+            // A floating window can finish synchronously and re-enter route sync.
+            active = viewModel
             if priorActive != nil {
                 PlayerAudioSessionCoordinator.shared.beginPlayerHandoff()
             }
@@ -25,7 +27,6 @@ final class PlayerPlaybackCoordinator {
                 priorActive?.pictureInPicture.stopForReplacement()
             }
             priorActive?.handle(.interfaceDeactivated)
-            active = viewModel
             if priorActive != nil {
                 PlayerAudioSessionCoordinator.shared.schedulePlayerHandoffEnd(
                     after: Self.handoffGraceSeconds
