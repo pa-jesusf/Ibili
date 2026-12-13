@@ -384,11 +384,9 @@ struct PlayerToolbarOverflowMenu: View {
     let audioQualities: [(qn: Int64, label: String)]
     let currentAudioQn: Int64
     let completionBehavior: PlayerCompletionBehavior
-    let prefersScreenMirroring: Bool
     var isEnabled: Bool = true
     let onPickAudioQuality: (Int64) -> Void
     let onSelectCompletionBehavior: (PlayerCompletionBehavior) -> Void
-    let onToggleScreenMirroring: () -> Void
     let onOpenOfflineDownload: (() -> Void)?
     let onOpenDanmakuStyle: () -> Void
     let onSaveCover: () -> Void
@@ -439,13 +437,6 @@ struct PlayerToolbarOverflowMenu: View {
         sections.append(NativeToolbarMenuSection(
             id: "actions",
             items: [
-                NativeToolbarMenuItem(
-                    id: "screenMirroring",
-                    title: "投屏兼容模式",
-                    systemImage: "rectangle.on.rectangle",
-                    isSelected: prefersScreenMirroring,
-                    action: onToggleScreenMirroring
-                ),
                 onOpenOfflineDownload.map { action in NativeToolbarMenuItem(
                     id: "offline",
                     title: "离线缓存",

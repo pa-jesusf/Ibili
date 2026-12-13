@@ -25,27 +25,16 @@ final class PlayerLifecycleTests: XCTestCase {
         XCTAssertEqual(next.view.subviews.count, 1)
     }
 
-    func testMirroringKeepsLocalControlWithoutReplacingItemOrResumingPlayback() {
-        let item = AVPlayerItem(asset: AVMutableComposition())
-        let player = LifecyclePlayer(playerItem: item)
+    func testNativeAirPlayRemainsAvailableWithoutOverridingScreenMirroring() {
+        let player = LifecyclePlayer()
+        player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        player.defaultRate = 1.5
         let model = PlayerViewModel(initialPlayer: player)
         defer { model.teardown() }
-        player.defaultRate = 1.5
-        XCTAssertFalse(model.prefersScreenMirroring)
-        model.setScreenMirroringPreferred(true)
-        XCTAssertFalse(player.allowsExternalPlayback)
+        XCTAssertTrue(player.allowsExternalPlayback)
         XCTAssertFalse(player.usesExternalPlaybackWhileExternalScreenIsActive)
-        XCTAssertTrue(model.player?.currentItem === item)
         XCTAssertEqual(player.rate, 0)
         XCTAssertEqual(player.defaultRate, 1.5)
-        let next = PlayerViewModel()
-        defer { next.teardown() }
-        XCTAssertFalse(next.prefersScreenMirroring)
-        model.setScreenMirroringPreferred(false)
-        XCTAssertTrue(player.allowsExternalPlayback)
-        XCTAssertTrue(player.usesExternalPlaybackWhileExternalScreenIsActive)
-        XCTAssertTrue(model.player?.currentItem === item)
-        XCTAssertEqual(player.rate, 0)
     }
 
     func testOpeningUnloadedDestinationKeepsExistingPictureInPicturePlaying() {
