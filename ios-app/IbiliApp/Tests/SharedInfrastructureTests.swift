@@ -99,6 +99,18 @@ final class SharedInfrastructureTests: XCTestCase {
         XCTAssertTrue(Set([2, 3, 4]).isSubset(of: Set(latest.changed)))
     }
 
+    func testImageCacheReadsExistingLowercaseSHA256Path() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("e8", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let key = "e8cda350a8fe2c2eec7053c629dbf6362315e293ea5b2ddf72d7e6185ad850d8"
+        let bytes = Data([42, 128])
+        try bytes.write(to: directory.appendingPathComponent(key))
+        let url = try XCTUnwrap(URL(string: "https://example.org/cover.jpg"))
+        XCTAssertEqual(ImageDiskCache(directory: root).read(url), bytes)
+    }
+
     func testImageDiskIndexAccountsOverwriteClearAndRestartWithoutRescanning() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

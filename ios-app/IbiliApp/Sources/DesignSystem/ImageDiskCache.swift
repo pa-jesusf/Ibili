@@ -56,9 +56,9 @@ final class ImageDiskCache: @unchecked Sendable {
     }
 
     func write(_ url: URL, data: Data) {
-        let path = filePath(for: url)
         queue.async {
             guard data.count <= max(self.maxBytes / 8, 4 * 1024 * 1024) else { return }
+            let path = self.filePath(for: url)
             self.loadIndex()
             do {
                 try self.fm.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -91,8 +91,21 @@ final class ImageDiskCache: @unchecked Sendable {
         }
     }
 
+    private static let hex = Array("0123456789abcdef".utf8)
+
+    static func cacheKey(for url: URL) -> String {
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(SHA256.Digest.byteCount * 2)
+        for byte in digest {
+            bytes.append(hex[Int(byte >> 4)])
+            bytes.append(hex[Int(byte & 0x0f)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     private func filePath(for url: URL) -> URL {
-        let key = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        let key = Self.cacheKey(for: url)
         return directory.appendingPathComponent(String(key.prefix(2)), isDirectory: true).appendingPathComponent(key)
     }
 
