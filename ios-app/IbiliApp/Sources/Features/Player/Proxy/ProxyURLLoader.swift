@@ -13,8 +13,8 @@ final class ProxyURLLoader: @unchecked Sendable {
 
     private let session: URLSession
 
-    private init() {
-        let cfg = URLSessionConfiguration.default
+    init(configuration: URLSessionConfiguration = .default) {
+        let cfg = configuration
         cfg.timeoutIntervalForRequest = 8
         cfg.timeoutIntervalForResource = 30
         cfg.waitsForConnectivity = false
@@ -26,32 +26,75 @@ final class ProxyURLLoader: @unchecked Sendable {
     }
 
     struct RangeResponse {
-        let data: Data
+        var data: Data
         let totalBytes: Int64?     // total resource size if Content-Range was present
         let statusCode: Int
+        var validator: String? = nil
     }
 
-    /// Fetch `range` (inclusive) from `url` and return the body bytes.
-    /// `range == nil` requests the entire resource.
-    func fetch(url: URL, range: ClosedRange<UInt64>? = nil) async throws -> RangeResponse {
-        if url.isFileURL {
-            return try fetchFile(url: url, range: range)
+    static func validatedRange(_ response: HTTPURLResponse, request: ClosedRange<UInt64>) throws -> Int64 {
+        if response.statusCode == 200 { throw ProxyLoaderError.unsupportedRange }
+        guard response.statusCode == 206 else {
+            throw ProxyLoaderError.httpStatus(response.statusCode, host: response.url?.host ?? "?")
         }
+        let parts = response.value(forHTTPHeaderField: "Content-Range")?.lowercased()
+            .split(whereSeparator: { " -/".contains($0) }) ?? []
+        guard parts.count == 4, parts[0] == "bytes",
+              let first = UInt64(parts[1]), first == request.lowerBound,
+              let last = UInt64(parts[2]), let size = Int64(parts[3]), size > 0,
+              last == min(UInt64(size - 1), request.upperBound), first <= last else {
+            throw ProxyLoaderError.invalidRange
+        }
+        return size
+    }
+
+    func fetch(url: URL, range: ClosedRange<UInt64>, priority: Float = URLSessionTask.highPriority) async throws -> RangeResponse {
+        try Task.checkCancellation()
+        if url.isFileURL { return try fetchFile(url: url, range: range) }
         var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        for (k, v) in BiliHTTP.headers { req.setValue(v, forHTTPHeaderField: k) }
-        if let range {
-            req.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
+        req.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let task = session.dataTask(with: req)
+        task.priority = priority
+        let receiver = RangeReceiver(range: range)
+        task.delegate = receiver
+        let start = ProcessInfo.processInfo.systemUptime
+        do {
+            let result = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    receiver.start(task, continuation: continuation)
+                }
+            } onCancel: { task.cancel() }
+            MediaNetwork.shared.record(url, elapsed: ProcessInfo.processInfo.systemUptime - start, bytes: result.data.count)
+            return result
+        } catch {
+            try Task.checkCancellation()
+            MediaNetwork.shared.record(url, elapsed: 0, bytes: 0)
+            throw error
         }
-        let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw ProxyLoaderError.unexpectedResponse
+    }
+
+    func read(_ resource: MediaResource, urls: [URL], range: Range<Int64>,
+              retain: Bool, automatic: Bool) async throws -> Data {
+        try await MediaByteStore.shared.read(resource, range: range, retain: retain) { [self] missing in
+            var last: Error = ProxyLoaderError.allCandidatesFailed
+            let candidates = automatic ? MediaNetwork.shared.rank(urls) : urls
+            for url in candidates {
+                do {
+                    let response = try await fetch(url: url, range: UInt64(missing.lowerBound)...UInt64(missing.upperBound - 1),
+                                                   priority: retain ? URLSessionTask.highPriority : URLSessionTask.lowPriority)
+                    guard response.totalBytes == resource.size,
+                          resource.validator == nil || response.validator == resource.validator else {
+                        throw ProxyLoaderError.invalidRange
+                    }
+                    return response.data
+                } catch {
+                    try Task.checkCancellation()
+                    last = error
+                }
+            }
+            throw last
         }
-        guard (200...299).contains(http.statusCode) else {
-            throw ProxyLoaderError.httpStatus(http.statusCode, host: url.host ?? "?")
-        }
-        let total = parseContentRangeTotal(http.value(forHTTPHeaderField: "Content-Range"))
-        return RangeResponse(data: data, totalBytes: total, statusCode: http.statusCode)
     }
 
     private func fetchFile(url: URL, range: ClosedRange<UInt64>?) throws -> RangeResponse {
@@ -80,60 +123,51 @@ final class ProxyURLLoader: @unchecked Sendable {
         return RangeResponse(data: data, totalBytes: fileSize, statusCode: range == nil ? 200 : 206)
     }
 
-    /// Race a Range probe across `urls`. Returns the URL of the first one
-    /// that succeeds, plus the probed bytes and per-candidate trace lines.
-    func raceProbe(urls: [URL], range: ClosedRange<UInt64>) async throws -> ProbeRaceOutcome {
-        precondition(!urls.isEmpty, "no candidates")
-        struct Outcome: Sendable {
-            let url: URL
-            let elapsedMs: Int
-            let result: Result<RangeResponse, Error>
-        }
-        let raceStart = CFAbsoluteTimeGetCurrent()
-        return try await withThrowingTaskGroup(of: Outcome.self) { group in
-            for url in urls {
-                group.addTask { [weak self] in
-                    let start = CFAbsoluteTimeGetCurrent()
-                    do {
-                        let resp = try await self!.fetch(url: url, range: range)
-                        let elapsed = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
-                        return Outcome(url: url, elapsedMs: elapsed, result: .success(resp))
-                    } catch {
-                        let elapsed = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
-                        return Outcome(url: url, elapsedMs: elapsed, result: .failure(error))
+    /// Start one request. Only a slow automatic selection warrants a second
+    /// concurrent probe. After a failed pair try the remaining hosts in order.
+    func raceProbe(urls: [URL], range: ClosedRange<UInt64>, automatic: Bool = true) async throws -> ProbeRaceOutcome {
+        let candidates = automatic ? MediaNetwork.shared.rank(urls) : urls
+        let started = ProcessInfo.processInfo.systemUptime
+        var attempts: [String] = []
+        var last: Error = ProxyLoaderError.allCandidatesFailed
+        var ignoredRange = false
+        let width = automatic && MediaNetwork.shared.mode != .constrained ? 2 : 1
+        for index in stride(from: 0, to: candidates.count, by: width) {
+            try Task.checkCancellation()
+            typealias Attempt = (URL, Int, Result<RangeResponse, Error>)
+            let winner = await withTaskGroup(of: Attempt.self, returning: ProbeRaceOutcome?.self) { group in
+                for (slot, url) in candidates.dropFirst(index).prefix(width).enumerated() {
+                    group.addTask { [self] in
+                        do {
+                            if slot > 0 { try await Task.sleep(for: .milliseconds(180)) }
+                            let start = ProcessInfo.processInfo.systemUptime
+                            let response = try await fetch(url: url, range: range)
+                            return (url, Int((ProcessInfo.processInfo.systemUptime - start) * 1000), .success(response))
+                        } catch { return (url, 0, .failure(error)) }
                     }
                 }
-            }
-            var attempts: [String] = []
-            var errors: [Error] = []
-            while let outcome = try await group.next() {
-                switch outcome.result {
-                case .success(let response):
-                    attempts.append("\(Self.displayHost(outcome.url)) \(outcome.elapsedMs)ms ok")
-                    group.cancelAll()
-                    let raceMs = Int((CFAbsoluteTimeGetCurrent() - raceStart) * 1000)
-                    return ProbeRaceOutcome(winnerURL: outcome.url,
-                                            winnerElapsedMs: outcome.elapsedMs,
-                                            raceMs: raceMs,
-                                            data: response.data,
-                                            totalBytes: response.totalBytes,
-                                            attempts: attempts)
-                case .failure(let err):
-                    let detail = Self.debugSummary(of: err)
-                    attempts.append("\(Self.displayHost(outcome.url)) \(outcome.elapsedMs)ms \(detail)")
-                    errors.append(err)
+                for await (url, elapsed, result) in group {
+                    switch result {
+                    case .success(let response):
+                        group.cancelAll()
+                        attempts.append("\(Self.displayHost(url)) \(elapsed)ms ok")
+                        return ProbeRaceOutcome(winnerURL: url, winnerElapsedMs: elapsed,
+                            raceMs: Int((ProcessInfo.processInfo.systemUptime - started) * 1000),
+                            data: response.data, totalBytes: response.totalBytes, attempts: attempts,
+                            validator: response.validator)
+                    case .failure(let error):
+                        if case ProxyLoaderError.unsupportedRange = error { ignoredRange = true }
+                        last = error
+                        attempts.append("\(Self.displayHost(url)) \(Self.debugSummary(of: error))")
+                    }
                 }
+                return nil
             }
-            throw errors.last ?? ProxyLoaderError.allCandidatesFailed
+            if let winner { return winner }
         }
-    }
-
-    private func parseContentRangeTotal(_ value: String?) -> Int64? {
-        // Content-Range: bytes 0-1023/1048576
-        guard let value, let slashIdx = value.firstIndex(of: "/") else { return nil }
-        let totalSlice = value[value.index(after: slashIdx)...]
-        if totalSlice == "*" { return nil }
-        return Int64(totalSlice)
+        try Task.checkCancellation()
+        if ignoredRange { throw ProxyLoaderError.unsupportedRange }
+        throw last
     }
 
     static func debugSummary(of error: Error) -> String {
@@ -156,6 +190,7 @@ struct ProbeRaceOutcome {
     let data: Data
     let totalBytes: Int64?
     let attempts: [String]
+    var validator: String? = nil
 }
 
 enum ProxyLoaderError: Error, LocalizedError {
@@ -163,6 +198,7 @@ enum ProxyLoaderError: Error, LocalizedError {
     case httpStatus(Int, host: String)
     case allCandidatesFailed
     case emptyFile(String)
+    case unsupportedRange
     case invalidRange
 
     var errorDescription: String? {
@@ -175,8 +211,58 @@ enum ProxyLoaderError: Error, LocalizedError {
             return "所有候选 CDN 均失败"
         case .emptyFile(let path):
             return "本地文件为空: \(path)"
+        case .unsupportedRange: return "服务器不支持分段请求"
         case .invalidRange:
-            return "请求的本地文件 Range 无效"
+            return "媒体分段范围或文件版本不一致"
         }
+    }
+}
+
+/// Reject ignored ranges before buffering an entire video. URLSession delivers
+/// all callbacks for a task on its serial delegate queue.
+private final class RangeReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let range: ClosedRange<UInt64>
+    private var result: ProxyURLLoader.RangeResponse?
+    private var error: Error?
+    private var expected = 0
+    private var completion: CheckedContinuation<ProxyURLLoader.RangeResponse, Error>?
+
+    init(range: ClosedRange<UInt64>) { self.range = range }
+
+    func start(_ task: URLSessionDataTask, continuation: CheckedContinuation<ProxyURLLoader.RangeResponse, Error>) {
+        completion = continuation
+        task.resume()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        do {
+            guard let http = response as? HTTPURLResponse else { throw ProxyLoaderError.unexpectedResponse }
+            let size = try ProxyURLLoader.validatedRange(http, request: range)
+            expected = Int(min(UInt64(size - 1), range.upperBound) - range.lowerBound + 1)
+            let etag = http.value(forHTTPHeaderField: "ETag").flatMap { $0.hasPrefix("W/") ? nil : $0 }
+            result = .init(data: Data(), totalBytes: size, statusCode: 206,
+                           validator: etag ?? http.value(forHTTPHeaderField: "Last-Modified"))
+            completionHandler(.allow)
+        } catch {
+            self.error = error
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let count = result?.data.count, count + data.count <= expected else {
+            error = ProxyLoaderError.invalidRange
+            dataTask.cancel()
+            return
+        }
+        result?.data.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer { completion = nil }
+        if let failure = self.error ?? error { completion?.resume(throwing: failure) }
+        else if let result, result.data.count == expected { completion?.resume(returning: result) }
+        else { completion?.resume(throwing: ProxyLoaderError.invalidRange) }
     }
 }
