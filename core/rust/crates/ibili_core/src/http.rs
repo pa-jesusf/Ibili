@@ -22,7 +22,7 @@ const ACTIVATE_BUVID_URL: &str = "https://api.bilibili.com/x/internal/gaia-gatew
 static WEB_IDENTITY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Headers PiliPlus attaches to every app endpoint call.
-fn app_headers() -> reqwest::header::HeaderMap {
+fn app_headers(buvid: &str) -> reqwest::header::HeaderMap {
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
     let mut h = HeaderMap::new();
     let pairs: &[(&str, &str)] = &[
@@ -36,7 +36,7 @@ fn app_headers() -> reqwest::header::HeaderMap {
         ("x-bili-aurora-eid", ""),
         ("x-bili-aurora-zone", ""),
         ("bili-http-engine", "cronet"),
-        ("buvid", "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFFinfoc"),
+        ("buvid", buvid),
     ];
     for (k, v) in pairs {
         if let (Ok(name), Ok(val)) = (
@@ -50,7 +50,7 @@ fn app_headers() -> reqwest::header::HeaderMap {
 }
 
 /// Headers PiliPlus attaches to Android app endpoints (`mobi_app=android`).
-fn android_app_headers() -> reqwest::header::HeaderMap {
+fn android_app_headers(buvid: &str) -> reqwest::header::HeaderMap {
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
     let mut h = HeaderMap::new();
     let pairs: &[(&str, &str)] = &[
@@ -64,7 +64,7 @@ fn android_app_headers() -> reqwest::header::HeaderMap {
         ("x-bili-aurora-eid", ""),
         ("x-bili-aurora-zone", ""),
         ("bili-http-engine", "cronet"),
-        ("buvid", "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFFinfoc"),
+        ("buvid", buvid),
         (
             "fp_local",
             "1111111111111111111111111111111111111111111111111111111111111111",
@@ -87,6 +87,7 @@ fn android_app_headers() -> reqwest::header::HeaderMap {
 }
 
 pub struct HttpClient {
+    pub(crate) app_buvid: String,
     pub client: Client,
     pub jar: Arc<Jar>,
     web_identity_activation: Mutex<WebIdentityActivationState>,
@@ -122,6 +123,29 @@ pub struct WebSessionIdentitySnapshot {
 
 impl HttpClient {
     pub fn new() -> CoreResult<Self> {
+        Self::with_device_seed("")
+    }
+
+    pub(crate) fn with_device_seed(seed: &str) -> CoreResult<Self> {
+        let seed = if seed.len() == 32 && seed.bytes().all(|c| c.is_ascii_hexdigit()) {
+            seed.to_ascii_lowercase()
+        } else {
+            hex::encode(rand::random::<[u8; 16]>())
+        };
+        Self::with_app_buvid(format!(
+            "XY{}{}{}{}",
+            &seed[2..3],
+            &seed[12..13],
+            &seed[22..23],
+            seed
+        ))
+    }
+
+    pub(crate) fn anonymous_client(&self) -> CoreResult<Self> {
+        Self::with_app_buvid(self.app_buvid.clone())
+    }
+
+    fn with_app_buvid(app_buvid: String) -> CoreResult<Self> {
         let jar = Arc::new(Jar::default());
         ensure_default_web_identity(&jar);
         let client = Client::builder()
@@ -135,6 +159,7 @@ impl HttpClient {
             .build()
             .map_err(|e| CoreError::Internal(net_msg(&e)))?;
         Ok(Self {
+            app_buvid,
             client,
             jar,
             web_identity_activation: Mutex::new(WebIdentityActivationState::default()),
@@ -161,7 +186,8 @@ impl HttpClient {
         let url: Url = "https://api.bilibili.com/".parse().expect("valid url");
         for (name, _) in self.snapshot_cookies() {
             self.jar.add_cookie_str(
-                &format!("{name}=; Domain=.bilibili.com; Path=/; Max-Age=0; Secure"), &url,
+                &format!("{name}=; Domain=.bilibili.com; Path=/; Max-Age=0; Secure"),
+                &url,
             );
         }
         *self.web_identity_activation.lock() = WebIdentityActivationState::default();
@@ -170,8 +196,12 @@ impl HttpClient {
     /// A bounded startup probe; restoring local credentials never performs IO.
     pub fn check_web_session<T: DeserializeOwned>(&self) -> CoreResult<T> {
         let response = apply_default_web_headers(
-            self.client.get("https://api.bilibili.com/x/web-interface/nav"), self,
-        ).timeout(std::time::Duration::from_secs(8)).send()?;
+            self.client
+                .get("https://api.bilibili.com/x/web-interface/nav"),
+            self,
+        )
+        .timeout(std::time::Duration::from_secs(8))
+        .send()?;
         unwrap_envelope(response.text()?)
     }
 
@@ -328,7 +358,7 @@ impl HttpClient {
         let resp = self
             .client
             .get(url)
-            .headers(app_headers())
+            .headers(app_headers(&self.app_buvid))
             .query(&params)
             .send()
             .map_err(|e| CoreError::Network(net_msg(&e)))?;
@@ -345,7 +375,7 @@ impl HttpClient {
         let resp = self
             .client
             .get(url)
-            .headers(android_app_headers())
+            .headers(android_app_headers(&self.app_buvid))
             .query(&params)
             .send()
             .map_err(|e| CoreError::Network(net_msg(&e)))?;
@@ -361,7 +391,7 @@ impl HttpClient {
         let resp = self
             .client
             .get(url)
-            .headers(android_app_headers())
+            .headers(android_app_headers(&self.app_buvid))
             .query(params)
             .send()
             .map_err(|e| CoreError::Network(net_msg(&e)))?;
@@ -379,7 +409,7 @@ impl HttpClient {
         let resp = self
             .client
             .post(url)
-            .headers(app_headers())
+            .headers(app_headers(&self.app_buvid))
             .query(&params)
             .send()
             .map_err(|e| CoreError::Network(net_msg(&e)))?;
@@ -390,7 +420,11 @@ impl HttpClient {
     /// Passport needs a signed form body and preserves nonzero challenge payloads.
     /// Never include its response body (tokens/cookies) in decoding diagnostics.
     pub fn post_login_form(
-        &self, url: &str, form: Vec<(String, String)>, buvid: &str, referer: Option<&str>,
+        &self,
+        url: &str,
+        form: Vec<(String, String)>,
+        buvid: &str,
+        referer: Option<&str>,
     ) -> CoreResult<ApiEnvelope<serde_json::Value>> {
         let request = self.login_form_request(url, form, buvid, referer)?;
         Self::send_login_request(request)
@@ -406,50 +440,66 @@ impl HttpClient {
     }
 
     fn send_login_request(request: RequestBuilder) -> CoreResult<ApiEnvelope<serde_json::Value>> {
-        let response = request.send().map_err(|e| CoreError::Network(net_msg(&e)))?;
+        let response = request
+            .send()
+            .map_err(|e| CoreError::Network(net_msg(&e)))?;
         let status = response.status();
         if !status.is_success() {
-            return Err(CoreError::Network(format!("登录服务 HTTP {}", status.as_u16())));
+            return Err(CoreError::Network(format!(
+                "登录服务 HTTP {}",
+                status.as_u16()
+            )));
         }
-        serde_json::from_str(&response.text().map_err(|e| CoreError::Network(net_msg(&e)))?)
-            .map_err(|_| CoreError::Decode("登录服务返回了无法识别的响应".into()))
+        serde_json::from_str(
+            &response
+                .text()
+                .map_err(|e| CoreError::Network(net_msg(&e)))?,
+        )
+        .map_err(|_| CoreError::Decode("登录服务返回了无法识别的响应".into()))
     }
 
     fn login_form_request(
-        &self, url: &str, mut form: Vec<(String, String)>, buvid: &str, referer: Option<&str>,
+        &self,
+        url: &str,
+        mut form: Vec<(String, String)>,
+        buvid: &str,
+        referer: Option<&str>,
     ) -> CoreResult<RequestBuilder> {
         crate::signer::AppSigner::sign(&mut form);
-        let mut headers = app_headers();
+        let mut headers = app_headers(buvid);
         // AccountManager overwrites these after LoginHttp.headers in PiliPlus.
         headers.extend(anonymous_login_headers());
-        headers.insert("Content-Type", reqwest::header::HeaderValue::from_static(
-            "application/x-www-form-urlencoded; charset=utf-8",
-        ));
-        headers.insert("buvid", reqwest::header::HeaderValue::from_str(buvid)
-            .map_err(|_| CoreError::InvalidArgument("无效的登录设备标识".into()))?);
+        headers.insert(
+            "Content-Type",
+            reqwest::header::HeaderValue::from_static(
+                "application/x-www-form-urlencoded; charset=utf-8",
+            ),
+        );
+        headers.insert(
+            "buvid",
+            reqwest::header::HeaderValue::from_str(buvid)
+                .map_err(|_| CoreError::InvalidArgument("无效的登录设备标识".into()))?,
+        );
         if let Some(referer) = referer {
-            headers.insert("referer", reqwest::header::HeaderValue::from_str(referer)
-                .map_err(|_| CoreError::InvalidArgument("无效的安全验证地址".into()))?);
+            headers.insert(
+                "referer",
+                reqwest::header::HeaderValue::from_str(referer)
+                    .map_err(|_| CoreError::InvalidArgument("无效的安全验证地址".into()))?,
+            );
         }
         Ok(self.client.post(url).headers(headers).form(&form))
     }
 
     pub fn wbi_key(&self) -> CoreResult<crate::signer::WbiKey> {
-        #[derive(serde::Deserialize)]
-        struct Nav {
-            wbi_img: Images,
-        }
-        #[derive(serde::Deserialize)]
-        struct Images {
-            img_url: String,
-            sub_url: String,
-        }
         self.wbi_keys.get(|| {
-            let nav: Nav = self.get_web("https://api.bilibili.com/x/web-interface/nav", &[])?;
-            Ok(crate::signer::WbiKey::from_urls(
-                &nav.wbi_img.img_url,
-                &nav.wbi_img.sub_url,
-            ))
+            let response = apply_default_web_headers(
+                self.client
+                    .get("https://api.bilibili.com/x/web-interface/nav"),
+                self,
+            )
+            .send()?
+            .error_for_status()?;
+            wbi_key_from_nav(&response.text()?)
         })
     }
 
@@ -655,8 +705,10 @@ fn anonymous_login_headers() -> reqwest::header::HeaderMap {
     use reqwest::header::{HeaderMap, HeaderValue};
     let mut headers = HeaderMap::new();
     for (name, value) in [
-        ("env", "prod"), ("app-key", "android64"),
-        ("x-bili-aurora-zone", "sh001"), ("referer", WEB_REFERER),
+        ("env", "prod"),
+        ("app-key", "android64"),
+        ("x-bili-aurora-zone", "sh001"),
+        ("referer", WEB_REFERER),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
@@ -840,6 +892,40 @@ fn buvid_activation_random_bytes() -> Vec<u8> {
     bytes
 }
 
+fn wbi_key_from_nav(body: &str) -> CoreResult<crate::signer::WbiKey> {
+    #[derive(serde::Deserialize)]
+    struct Nav {
+        wbi_img: Option<Images>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Images {
+        img_url: String,
+        sub_url: String,
+    }
+    let nav: ApiEnvelope<Nav> = serde_json::from_str(body)?;
+    // Guest nav reports -101 alongside valid public signing keys. Only the
+    // key lookup accepts that combination; normal auth checks retain -101.
+    if !matches!(nav.code, 0 | -101) {
+        return Err(CoreError::Api {
+            code: nav.code,
+            msg: nav.message,
+        });
+    }
+    let images = nav
+        .data
+        .and_then(|data| data.wbi_img)
+        .ok_or_else(|| CoreError::Decode("missing wbi_img".into()))?;
+    let key = crate::signer::WbiKey::from_urls(&images.img_url, &images.sub_url);
+    if [&key.img_key, &key.sub_key]
+        .iter()
+        .all(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        Ok(key)
+    } else {
+        Err(CoreError::Decode("invalid WBI image keys".into()))
+    }
+}
+
 fn unwrap_envelope<T: DeserializeOwned>(body: String) -> CoreResult<T> {
     let env: ApiEnvelope<T> = serde_json::from_str(&body).map_err(|e| {
         CoreError::Decode(format!(
@@ -880,12 +966,30 @@ mod login_tests {
     use super::*;
 
     #[test]
+    fn public_wbi_keys_are_available_in_guest_nav_while_session_remains_logged_out() {
+        let body = r#"{"code":-101,"message":"guest","data":{"wbi_img":{"img_url":"https://i/aabbccddeeff00112233445566778899.png","sub_url":"https://i/11223344556677889900aabbccddeeff.png"}}}"#;
+        assert_eq!(wbi_key_from_nav(body).unwrap().mixin_key().len(), 32);
+        assert!(matches!(
+            unwrap_envelope::<serde_json::Value>(body.into()),
+            Err(CoreError::Api { code: -101, .. })
+        ));
+        assert!(wbi_key_from_nav(r#"{"code":-101,"data":{}}"#).is_err());
+        assert!(wbi_key_from_nav(&body.replace("-101", "-403")).is_err());
+    }
+
+    #[test]
     fn login_request_has_one_buvid_matching_the_form() {
         let http = HttpClient::new().unwrap();
-        let request = http.login_form_request(
-            "https://passport.bilibili.com/x/passport-login/sms/send",
-            vec![("buvid".into(), "XYtest-device".into())], "XYtest-device", None,
-        ).unwrap().build().unwrap();
+        let request = http
+            .login_form_request(
+                "https://passport.bilibili.com/x/passport-login/sms/send",
+                vec![("buvid".into(), "XYtest-device".into())],
+                "XYtest-device",
+                None,
+            )
+            .unwrap()
+            .build()
+            .unwrap();
         assert_eq!(request.headers().get_all("buvid").iter().count(), 1);
         assert_eq!(request.headers()["buvid"], "XYtest-device");
         let body = request.body().unwrap().as_bytes().unwrap();
@@ -896,19 +1000,34 @@ mod login_tests {
         assert_eq!(request.headers()["app-key"], "android64");
         assert_eq!(request.headers()["x-bili-aurora-zone"], "sh001");
         assert_eq!(request.headers()["referer"], WEB_REFERER);
-        assert_eq!(request.headers()["content-type"], "application/x-www-form-urlencoded; charset=utf-8");
+        assert_eq!(
+            request.headers()["content-type"],
+            "application/x-www-form-urlencoded; charset=utf-8"
+        );
     }
 
     #[test]
     fn pre_captcha_is_unsigned_and_risk_referer_is_preserved() {
         let http = HttpClient::new().unwrap();
-        let request = http.login_captcha_request("https://passport.bilibili.com/x/safecenter/captcha/pre").build().unwrap();
+        let request = http
+            .login_captcha_request("https://passport.bilibili.com/x/safecenter/captcha/pre")
+            .build()
+            .unwrap();
         assert_eq!(request.method(), reqwest::Method::POST);
         assert!(request.body().is_none());
         assert!(request.url().query().is_none());
         assert_eq!(request.headers()["referer"], WEB_REFERER);
         let referer = "https://passport.bilibili.com/risk";
-        let risk = http.login_form_request("https://passport.bilibili.com/x/safecenter/common/sms/send", vec![], "XYtest", Some(referer)).unwrap().build().unwrap();
+        let risk = http
+            .login_form_request(
+                "https://passport.bilibili.com/x/safecenter/common/sms/send",
+                vec![],
+                "XYtest",
+                Some(referer),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
         assert_eq!(risk.headers().get_all("referer").iter().count(), 1);
         assert_eq!(risk.headers()["referer"], referer);
     }
@@ -927,14 +1046,18 @@ mod login_tests {
             let mut requests = Vec::new();
             for _ in 0..2 {
                 let (socket, _) = server.accept().unwrap();
-                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let mut reader = BufReader::new(socket);
                 let mut headers = String::new();
                 let mut length = 0;
                 loop {
                     let mut line = String::new();
                     assert!(reader.read_line(&mut line).unwrap() > 0);
-                    if line == "\r\n" { break; }
+                    if line == "\r\n" {
+                        break;
+                    }
                     if let Some((name, value)) = line.split_once(':') {
                         if name.eq_ignore_ascii_case("content-length") {
                             length = value.trim().parse().unwrap();
@@ -954,25 +1077,40 @@ mod login_tests {
         let url = format!("http://{address}/sms/send");
         http.post_login_form(&url, vec![], "XYtest", None).unwrap();
         let proof: Vec<(String, String)> = [
-            ("gee_challenge", "widget-challenge"), ("gee_validate", "widget-proof"),
-            ("gee_seccode", "widget-proof|jordan"), ("recaptcha_token", "sms-token+original"),
-        ].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
-        http.post_login_form(&url, proof.clone(), "XYtest", None).unwrap();
+            ("gee_challenge", "widget-challenge"),
+            ("gee_validate", "widget-proof"),
+            ("gee_seccode", "widget-proof|jordan"),
+            ("recaptcha_token", "sms-token+original"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        http.post_login_form(&url, proof.clone(), "XYtest", None)
+            .unwrap();
         let requests = handle.join().unwrap();
         assert!(!requests[0].0.contains("passport_context=test-context"));
         assert!(requests[1].0.contains("passport_context=test-context"));
         let sent: std::collections::HashMap<_, _> = url::form_urlencoded::parse(&requests[1].1)
-            .into_owned().collect();
-        for (key, value) in proof { assert_eq!(sent[&key], value); }
+            .into_owned()
+            .collect();
+        for (key, value) in proof {
+            assert_eq!(sent[&key], value);
+        }
     }
 
     #[test]
     fn clearing_session_removes_account_cookies() {
         let http = HttpClient::new().unwrap();
-        http.install_web_cookies(&[("SESSDATA".into(), "test".into()), ("bili_jct".into(), "csrf".into())]);
+        http.install_web_cookies(&[
+            ("SESSDATA".into(), "test".into()),
+            ("bili_jct".into(), "csrf".into()),
+        ]);
         assert!(http.csrf_token().is_some());
         http.clear_web_cookies();
         assert!(http.csrf_token().is_none());
-        assert!(!http.snapshot_cookies().iter().any(|(name, _)| name == "SESSDATA"));
+        assert!(!http
+            .snapshot_cookies()
+            .iter()
+            .any(|(name, _)| name == "SESSDATA"));
     }
 }

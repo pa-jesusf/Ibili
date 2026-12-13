@@ -8,8 +8,8 @@ const URL_FEED_INDEX: &str = "https://app.bilibili.com/x/v2/feed/index";
 const URL_FEED_RCMD_WEB: &str = "https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd";
 const URL_FEED_POPULAR: &str = "https://api.bilibili.com/x/web-interface/popular";
 const URL_RELATIONS: &str = "https://api.bilibili.com/x/relation/relations";
-/// `Constants.statistics` from upstream PiliPlus.
-const STATISTICS: &str = r#"{"appId":5,"platform":3,"version":"2.0.1","abtest":""}"#;
+/// `Constants.statisticsApp` from upstream PiliPlus.
+const STATISTICS: &str = r#"{"appId":1,"platform":3,"version":"8.43.0","abtest":""}"#;
 
 #[derive(Deserialize)]
 struct FeedRoot {
@@ -50,9 +50,42 @@ struct FeedRawItem {
     #[serde(default, deserialize_with = "lenient_string")]
     rcmd_reason: Option<String>,
     #[serde(default)]
-    three_point: Option<Vec<ThreePointRaw>>,
+    three_point: Option<LegacyThreePoint>,
     #[serde(default)]
     three_point_v2: Option<Vec<ThreePointRaw>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LegacyThreePoint {
+    Sections(Vec<ThreePointRaw>),
+    Menu {
+        #[serde(default)]
+        dislike_reasons: Vec<FeedReasonRaw>,
+        #[serde(default)]
+        feedbacks: Vec<FeedReasonRaw>,
+    },
+}
+
+impl LegacyThreePoint {
+    fn into_sections(self) -> Vec<ThreePointRaw> {
+        match self {
+            Self::Sections(sections) => sections,
+            Self::Menu {
+                dislike_reasons,
+                feedbacks,
+            } => vec![
+                ThreePointRaw {
+                    kind: "dislike".into(),
+                    reasons: dislike_reasons,
+                },
+                ThreePointRaw {
+                    kind: "feedback".into(),
+                    reasons: feedbacks,
+                },
+            ],
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -259,10 +292,8 @@ fn ensure_https(raw: String) -> String {
 }
 
 impl Core {
-    /// Default to upstream PiliPlus's web recommendation path
-    /// (`VideoHttp.rcmdVideoList`).
     pub fn feed_home(&self, fresh_idx: i64, ps: i64) -> CoreResult<FeedPage> {
-        self.feed_home_with_source(fresh_idx, ps, "web")
+        self.feed_home_with_source(fresh_idx, ps, "auto")
     }
 
     pub fn feed_home_with_source(
@@ -271,27 +302,42 @@ impl Core {
         ps: i64,
         source: &str,
     ) -> CoreResult<FeedPage> {
+        self.feed_home_for_action(fresh_idx, ps, source, false)
+    }
+
+    pub fn feed_home_for_action(
+        &self,
+        fresh_idx: i64,
+        ps: i64,
+        source: &str,
+        refresh: bool,
+    ) -> CoreResult<FeedPage> {
         match source {
-            "app" => self.feed_home_app(fresh_idx, ps),
-            _ => self.feed_home_web(fresh_idx, ps),
+            "auto" if self.session.read().access_key().is_some() => {
+                match self.feed_home_app(fresh_idx) {
+                    Err(CoreError::Api { code: -101, .. })
+                        if self.session.read().has_web_session() =>
+                    {
+                        self.feed_home_web(fresh_idx, 30, true, refresh)
+                    }
+                    result => result,
+                }
+            }
+            "app" => self.feed_home_app(fresh_idx),
+            "auto" | "desktop" => self.feed_home_web(fresh_idx, 30, true, refresh),
+            _ => self.feed_home_web(fresh_idx, ps, false, refresh),
         }
     }
 
-    /// Mirrors `VideoHttp.rcmdVideoList` from upstream PiliPlus
-    /// (`/x/web-interface/wbi/index/top/feed/rcmd`).
-    fn feed_home_web(&self, fresh_idx: i64, ps: i64) -> CoreResult<FeedPage> {
+    fn feed_home_web(
+        &self,
+        fresh_idx: i64,
+        ps: i64,
+        desktop: bool,
+        refresh: bool,
+    ) -> CoreResult<FeedPage> {
         let key = self.http.wbi_key()?;
-        let fresh_idx = fresh_idx.max(0);
-        let ps = ps.max(1);
-        let params = vec![
-            ("version".into(), "1".into()),
-            ("feed_version".into(), "V8".into()),
-            ("homepage_ver".into(), "1".into()),
-            ("ps".into(), ps.to_string()),
-            ("fresh_idx".into(), fresh_idx.to_string()),
-            ("brush".into(), fresh_idx.to_string()),
-            ("fresh_type".into(), "4".into()),
-        ];
+        let params = web_params(fresh_idx, ps, desktop, refresh);
         let raw: WebFeedRoot = self.http.get_signed_web(URL_FEED_RCMD_WEB, params, &key)?;
         let items: Vec<FeedItem> = raw
             .item
@@ -329,44 +375,9 @@ impl Core {
 
     /// Mirrors `VideoHttp.rcmdVideoListApp` from upstream PiliPlus
     /// (`/x/v2/feed/index`).
-    fn feed_home_app(&self, fresh_idx: i64, _ps: i64) -> CoreResult<FeedPage> {
-        let access_key = self
-            .session
-            .read()
-            .access_key()
-            .ok_or(CoreError::AuthRequired)?;
-        let pull = if fresh_idx == 0 { "true" } else { "false" };
-        let params = vec![
-            ("access_key".into(), access_key),
-            ("build".into(), "2001100".into()),
-            ("c_locale".into(), "zh_CN".into()),
-            ("channel".into(), "master".into()),
-            ("column".into(), "4".into()),
-            ("device".into(), "pad".into()),
-            ("device_name".into(), "android".into()),
-            ("device_type".into(), "0".into()),
-            ("disable_rcmd".into(), "0".into()),
-            ("flush".into(), "5".into()),
-            ("fnval".into(), "976".into()),
-            ("fnver".into(), "0".into()),
-            ("force_host".into(), "2".into()),
-            ("fourk".into(), "1".into()),
-            ("guidance".into(), "0".into()),
-            ("https_url_req".into(), "0".into()),
-            ("idx".into(), fresh_idx.to_string()),
-            ("mobi_app".into(), "android_hd".into()),
-            ("network".into(), "wifi".into()),
-            ("platform".into(), "android".into()),
-            ("player_net".into(), "1".into()),
-            ("pull".into(), pull.into()),
-            ("qn".into(), "32".into()),
-            ("recsys_mode".into(), "0".into()),
-            ("s_locale".into(), "zh_CN".into()),
-            ("splash_id".into(), "".into()),
-            ("statistics".into(), STATISTICS.into()),
-            ("voice_balance".into(), "0".into()),
-        ];
-        let raw: FeedRoot = self.http.get_signed_app(URL_FEED_INDEX, params)?;
+    fn feed_home_app(&self, fresh_idx: i64) -> CoreResult<FeedPage> {
+        let params = app_params(fresh_idx, self.session.read().access_key());
+        let raw: FeedRoot = self.http.get_signed_android_app(URL_FEED_INDEX, params)?;
         let mut items: Vec<FeedItem> = raw
             .items
             .into_iter()
@@ -374,13 +385,16 @@ impl Core {
             .filter(|i| i.ad_info.is_none())
             .filter(|i| !matches!(i.card_goto.as_str(), "ad_av" | "ad_web_s" | "ad" | "banner"))
             .filter(|i| i.can_play == Some(1))
-            .filter(|i| matches!(i.goto.as_str(), "av" | "bangumi") || i.card_goto == "av")
+            .filter(|i| {
+                matches!(i.card_goto.as_str(), "av" | "bangumi")
+                    || matches!(i.goto.as_str(), "av" | "bangumi")
+            })
             .filter_map(|i| {
                 let pa = i.player_args.as_ref()?;
                 if pa.aid == 0 {
                     return None;
                 }
-                let is_pgc = i.goto == "bangumi";
+                let is_pgc = i.card_goto == "bangumi" || i.goto == "bangumi";
                 let ep_id = if pa.ep_id > 0 { pa.ep_id } else { pa.epid };
                 let season_id = if pa.season_id > 0 {
                     pa.season_id
@@ -391,19 +405,25 @@ impl Core {
                 } else {
                     0
                 };
-                let (dislike_reasons, feedback_reasons) =
-                    split_three_point(i.three_point_v2.as_deref().or(i.three_point.as_deref()));
+                let menu = i
+                    .three_point_v2
+                    .or_else(|| i.three_point.map(LegacyThreePoint::into_sections));
+                let (dislike_reasons, feedback_reasons) = split_three_point(menu.as_deref());
                 let feed_id = feed_param_id(&i.param, pa.aid);
                 Some(FeedItem {
                     aid: pa.aid,
-                    bvid: i.bvid,
+                    bvid: if i.bvid.is_empty() {
+                        bvid_from_aid(pa.aid)
+                    } else {
+                        i.bvid
+                    },
                     cid: pa.cid,
                     ep_id,
                     season_id,
                     is_pgc,
                     owner_mid: i.args.up_id.unwrap_or(0),
                     title: i.title,
-                    cover: i.cover,
+                    cover: ensure_https(i.cover),
                     author: i
                         .mask
                         .as_ref()
@@ -415,7 +435,11 @@ impl Core {
                     danmaku: parse_stat_text(&i.cover_left_text_2),
                     pubdate: i.args.pubdate,
                     is_followed: rcmd_reason_marks_followed(i.rcmd_reason.as_deref()),
-                    feed_goto: i.goto,
+                    feed_goto: if i.card_goto.is_empty() {
+                        i.goto
+                    } else {
+                        i.card_goto
+                    },
                     feed_id,
                     dislike_reasons,
                     feedback_reasons,
@@ -523,6 +547,102 @@ impl Core {
     }
 }
 
+fn web_params(idx: i64, ps: i64, desktop: bool, refresh: bool) -> Vec<(String, String)> {
+    let idx = idx.max(0);
+    let mut params = vec![
+        ("ps".into(), ps.max(1).to_string()),
+        ("fresh_idx".into(), idx.to_string()),
+    ];
+    if desktop {
+        let action = if refresh {
+            "3"
+        } else if idx == 0 {
+            "0"
+        } else {
+            "4"
+        };
+        params.extend(
+            [
+                ("plat", "1"),
+                ("feed_version", "V1"),
+                ("fresh_type", action),
+                ("x_num", "3"),
+                ("y_num", "4"),
+                ("pc_wx_install", "0"),
+                ("pc_wx_gm_install", "0"),
+            ]
+            .map(|(k, v)| (k.into(), v.into())),
+        );
+    } else {
+        params.extend(
+            [
+                ("version", "1"),
+                ("feed_version", "V8"),
+                ("homepage_ver", "1"),
+                ("fresh_type", "4"),
+            ]
+            .map(|(k, v)| (k.into(), v.into())),
+        );
+        params.push(("brush".into(), idx.to_string()));
+    }
+    params
+}
+
+fn app_params(fresh_idx: i64, access_key: Option<String>) -> Vec<(String, String)> {
+    let pull = if fresh_idx == 0 { "true" } else { "false" };
+    let mut params = vec![
+        ("build".into(), "8430300".into()),
+        ("c_locale".into(), "zh_CN".into()),
+        ("channel".into(), "master".into()),
+        ("column".into(), "2".into()),
+        ("device".into(), "phone".into()),
+        ("device_name".into(), "android".into()),
+        ("device_type".into(), "0".into()),
+        ("disable_rcmd".into(), "0".into()),
+        ("flush".into(), "8".into()),
+        ("fnval".into(), "976".into()),
+        ("fnver".into(), "0".into()),
+        ("force_host".into(), "2".into()),
+        ("fourk".into(), "1".into()),
+        ("guidance".into(), "1".into()),
+        ("https_url_req".into(), "1".into()),
+        ("idx".into(), fresh_idx.to_string()),
+        ("mobi_app".into(), "android_i".into()),
+        ("network".into(), "wifi".into()),
+        ("platform".into(), "android".into()),
+        ("player_net".into(), "1".into()),
+        ("pull".into(), pull.into()),
+        ("qn".into(), "32".into()),
+        ("recsys_mode".into(), "0".into()),
+        ("s_locale".into(), "zh_CN".into()),
+        ("splash_id".into(), "".into()),
+        ("statistics".into(), STATISTICS.into()),
+        ("voice_balance".into(), "0".into()),
+    ];
+    if let Some(key) = access_key {
+        params.push(("access_key".into(), key));
+    }
+    params
+}
+
+// The mobile API often supplies only the AV number. Cards need the BV for
+// navigation, sharing and community labels even before loading the video detail.
+fn bvid_from_aid(aid: i64) -> String {
+    const ALPHABET: &[u8; 58] = b"FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf";
+    if !(1..(1 << 51)).contains(&aid) {
+        return String::new();
+    }
+    let mut value = ((1 << 51) | aid) ^ 23442827791579;
+    let mut bytes = *b"BV1000000000";
+    for digit in bytes[3..].iter_mut().rev() {
+        *digit = ALPHABET[(value % 58) as usize];
+        value /= 58;
+    }
+    bytes.swap(3, 9);
+    bytes.swap(4, 7);
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
 fn rcmd_reason_marks_followed(reason: Option<&str>) -> bool {
     matches!(reason.map(str::trim), Some("已关注" | "新关注"))
 }
@@ -622,6 +742,46 @@ where
 #[cfg(test)]
 mod tests {
     use super::FeedRawItem;
+
+    #[test]
+    fn mobile_requests_use_phone_and_desktop_distinguishes_refresh_from_pagination() {
+        use super::{app_params, web_params};
+        use std::collections::HashMap;
+        let first: HashMap<_, _> = app_params(0, Some("account-token".into()))
+            .into_iter()
+            .collect();
+        assert_eq!(first["device"], "phone");
+        assert_eq!(first["access_key"], "account-token");
+        assert_eq!(first["pull"], "true");
+        let next: HashMap<_, _> = app_params(1, None).into_iter().collect();
+        assert_eq!(next["idx"], "1");
+        assert_eq!(next["pull"], "false");
+        assert!(!next.contains_key("access_key"));
+        for (idx, refresh, action) in [(0, false, "0"), (0, true, "3"), (1, false, "4")] {
+            let p: HashMap<_, _> = web_params(idx, 30, true, refresh).into_iter().collect();
+            assert_eq!(p["fresh_type"], action);
+            assert_eq!(p["feed_version"], "V1");
+        }
+        let web: HashMap<_, _> = web_params(0, 20, false, false).into_iter().collect();
+        assert_eq!(web["feed_version"], "V8");
+        assert_eq!(super::bvid_from_aid(170001), "BV17x411w7KC");
+    }
+
+    #[test]
+    fn mobile_menu_accepts_both_wire_formats_alongside_the_current_actions() {
+        let item = parse_item(
+            r#"{"three_point":{"dislike_reasons":[{"id":1,"name":"不感兴趣"}],"feedbacks":[]},"three_point_v2":[{"type":"watch_later"}]}"#,
+        );
+        let legacy = item.three_point.unwrap().into_sections();
+        let (reasons, _) = super::split_three_point(Some(&legacy));
+        assert_eq!(reasons[0].id, 1);
+        assert_eq!(item.three_point_v2.unwrap()[0].kind, "watch_later");
+        assert!(parse_item(r#"{"three_point":[]}"#)
+            .three_point
+            .unwrap()
+            .into_sections()
+            .is_empty());
+    }
 
     fn parse_item(json: &str) -> FeedRawItem {
         serde_json::from_str(json).expect("app feed item should deserialize")

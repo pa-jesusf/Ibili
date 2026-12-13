@@ -244,6 +244,9 @@ final class SponsorBlockTests: XCTestCase {
             if case .manual = value { undone.fulfill() }
         }
         coordinator.performNoticeAction()
+        // AVKit can deliver the preceding forward seek's notification after
+        // the undo tap, before the queued backward seek reaches AVPlayer.
+        NotificationCenter.default.post(name: .AVPlayerItemTimeJumped, object: item)
         await fulfillment(of: [undone], timeout: 5)
         subscription.cancel()
         XCTAssertEqual(player.currentTime().seconds, from, accuracy: 0.4)

@@ -105,6 +105,8 @@ struct PollArgs {
 #[derive(Deserialize)]
 struct FeedArgs {
     #[serde(default)]
+    refresh: bool,
+    #[serde(default)]
     idx: i64,
     #[serde(default = "default_ps")]
     ps: i64,
@@ -115,7 +117,7 @@ fn default_ps() -> i64 {
     20
 }
 fn default_recommend_source() -> String {
-    "web".into()
+    "auto".into()
 }
 
 #[derive(Deserialize)]
@@ -640,6 +642,9 @@ struct PackagingOfflineBuildArgs {
 
 fn handle(c: &IbiliCore, method: &str, args: Value) -> Result<Value, CoreError> {
     match method {
+        "sponsor_block.labels" => to_value(ibili_core::sponsor_block::query_labels(
+            serde_json::from_value(args)?,
+        )?),
         "sponsor_block.annotations" => {
             let request = serde_json::from_value(args)?;
             to_value(ibili_core::sponsor_block::query(request)?)
@@ -656,8 +661,8 @@ fn handle(c: &IbiliCore, method: &str, args: Value) -> Result<Value, CoreError> 
             Ok(Value::Object(Default::default()))
         }
         "auth.tv_qr.start" => to_value(c.inner.auth_tv_qr_start()?),
-        "auth.password" | "auth.sms.send" | "auth.sms.login" | "auth.cookie"
-        | "auth.captcha" | "auth.risk.send" | "auth.risk.verify" => {
+        "auth.password" | "auth.sms.send" | "auth.sms.login" | "auth.cookie" | "auth.captcha"
+        | "auth.risk.send" | "auth.risk.verify" => {
             let request: ibili_core::auth::LoginRequest = serde_json::from_value(args)?;
             to_value(c.inner.auth_login(method, request)?)
         }
@@ -668,10 +673,14 @@ fn handle(c: &IbiliCore, method: &str, args: Value) -> Result<Value, CoreError> 
         "feed.home" => {
             let a: FeedArgs = serde_json::from_value(args).unwrap_or(FeedArgs {
                 idx: 0,
+                refresh: false,
                 ps: 20,
                 source: default_recommend_source(),
             });
-            to_value(c.inner.feed_home_with_source(a.idx, a.ps, &a.source)?)
+            to_value(
+                c.inner
+                    .feed_home_for_action(a.idx, a.ps, &a.source, a.refresh)?,
+            )
         }
         "feed.popular" => {
             let a: PopularArgs =

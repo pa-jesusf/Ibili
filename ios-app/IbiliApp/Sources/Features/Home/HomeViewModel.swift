@@ -36,7 +36,7 @@ final class HomeViewModel: ObservableObject {
         self.section = section
     }
 
-    func loadInitial(recommendSource: HomeRecommendSource = .web) async {
+    func loadInitial(recommendSource: HomeRecommendSource = .auto) async {
         if section == .recommend, loadedRecommendSource != nil, loadedRecommendSource != recommendSource {
             await load(reset: true, recommendSource: recommendSource)
             return
@@ -45,11 +45,11 @@ final class HomeViewModel: ObservableObject {
         await load(reset: true, recommendSource: recommendSource)
     }
 
-    func refresh(recommendSource: HomeRecommendSource = .web) async {
+    func refresh(recommendSource: HomeRecommendSource = .auto) async {
         await load(reset: true, recommendSource: recommendSource)
     }
 
-    func loadMore(recommendSource: HomeRecommendSource = .web) async {
+    func loadMore(recommendSource: HomeRecommendSource = .auto) async {
         guard !isLoading, !isEnd else { return }
         await load(reset: false, recommendSource: recommendSource)
     }
@@ -90,14 +90,8 @@ final class HomeViewModel: ObservableObject {
     }
 
     private func loadRecommend(reset: Bool, source: HomeRecommendSource, generation requestGeneration: UInt64) async {
-        let targetIdx: Int64 = {
-            switch source {
-            case .web:
-                return reset ? 0 : page
-            case .app:
-                return reset ? 0 : idx
-            }
-        }()
+        let targetIdx = reset ? 0 : idx
+        let isRefresh = reset && loadedRecommendSource == source && !items.isEmpty
         let sourceRaw = source.rawValue
         AppLog.info("home", reset ? "开始加载首页推荐" : "开始加载更多首页推荐", metadata: [
             "idx": String(targetIdx),
@@ -106,29 +100,25 @@ final class HomeViewModel: ObservableObject {
         ])
         do {
             let response = try await CoreClient.shared.perform { core in
-                try core.feedHome(idx: targetIdx, ps: 20, source: sourceRaw)
+                try core.feedHome(idx: targetIdx, ps: 20, source: sourceRaw, refresh: isRefresh)
             }
             guard store.accepts(generation: requestGeneration) else { return }
             let fresh = reset
                 ? store.replace(with: response.items, generation: requestGeneration)
                 : store.append(response.items, generation: requestGeneration)
             items = store.items
-            switch source {
-            case .web:
-                page = targetIdx + 1
-            case .app:
-                idx = targetIdx + 1
-            }
+            idx = targetIdx + 1
             loadedRecommendSource = source
             isEnd = fresh.isEmpty
             store.markEnd(isEnd, generation: requestGeneration)
             AppLog.info("home", reset ? "首页推荐加载成功" : "首页推荐追加成功", metadata: [
                 "count": String(fresh.count),
-                "nextIdx": String(source == .app ? idx : page),
+                "nextIdx": String(idx),
                 "section": section.rawValue,
                 "source": sourceRaw,
             ])
         } catch {
+            guard store.accepts(generation: requestGeneration) else { return }
             errorText = error.localizedDescription
             AppLog.error("home", reset ? "首页推荐加载失败" : "首页推荐追加失败", error: error, metadata: [
                 "idx": String(targetIdx),

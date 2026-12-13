@@ -5,6 +5,26 @@ import XCTest
 
 @MainActor
 final class PlayerLifecycleTests: XCTestCase {
+    func testPictureInPictureSourceSitsBehindNativePlayerAcrossReattachment() throws {
+        let pip = PlayerPictureInPictureCoordinator()
+        let player = AVPlayer()
+        let first = PlayerInlineHostController()
+        let next = PlayerInlineHostController()
+        for host in [first, next] {
+            host.loadViewIfNeeded()
+            let overlay = try XCTUnwrap(host.playback.contentOverlayView)
+            pip.attach(player: player, in: host, overlay: overlay, ownerID: UUID())
+            let source = try XCTUnwrap(host.view.subviews.first)
+            XCTAssertTrue((source.layer as? AVPlayerLayer)?.player === player)
+            XCTAssertFalse(source.isDescendant(of: overlay))
+            XCTAssertTrue(host.view.subviews.last === host.playback.view)
+        }
+        pip.detach(from: first)
+        XCTAssertTrue((next.view.subviews.first?.layer as? AVPlayerLayer)?.player === player)
+        pip.detach(from: next)
+        XCTAssertEqual(next.view.subviews.count, 1)
+    }
+
     func testOpeningUnloadedDestinationKeepsExistingPictureInPicturePlaying() {
         let player = LifecyclePlayer()
         let existing = PlayerViewModel(initialPlayer: player)

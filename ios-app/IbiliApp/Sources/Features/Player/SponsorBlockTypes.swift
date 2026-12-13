@@ -1,4 +1,37 @@
 import Foundation
+import CryptoKit
+
+enum SponsorServer {
+    static let community = "https://bili-community-segments-pilot-20261205.young-heart-7bbd.workers.dev/community"
+
+    static func normalize(_ input: String) -> String? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.contains(where: { $0.isWhitespace }), !text.contains("\\"),
+              var parts = URLComponents(string: text), parts.scheme?.lowercased() == "https",
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil, parts.url != nil else { return nil }
+        parts.scheme = "https"
+        parts.host = host.lowercased()
+        if parts.port == 443 { parts.port = nil }
+        while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
+        return parts.url?.standardized.absoluteString
+    }
+
+    static func digest(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct SponsorVideoLabel: Decodable, Sendable {
+    let bvid: String
+    let category: SponsorCategory
+}
+
+struct SponsorLabelBucket: Decodable, Sendable {
+    enum Status: String, Decodable { case supported, missing, unsupported }
+    let status: Status
+    var labels: [SponsorVideoLabel]?
+}
 
 enum SponsorCategory: String, Codable, CaseIterable, Identifiable, Sendable {
     case sponsor, selfpromo, interaction, intro, outro, preview, padding, filler, music_offtopic
@@ -38,6 +71,7 @@ enum SponsorSkipPolicy: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 struct SponsorConfiguration: Equatable, Sendable {
+    var server = SponsorServer.community
     var enabled = true
     var showsNotification = true
     var policies: [SponsorCategory: SponsorSkipPolicy] = [:]
@@ -95,6 +129,7 @@ struct SponsorAnnotations: Decodable, Sendable {
 }
 
 struct SponsorSnapshot: Codable, Equatable, Sendable {
+    var server: String? = nil
     let schemaVersion: Int
     let key: SponsorVideoKey
     let fetchedAt: Date

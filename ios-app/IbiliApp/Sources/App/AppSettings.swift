@@ -48,26 +48,25 @@ enum FeedCardStat: String, CaseIterable, Identifiable {
     }
 }
 
-/// Recommendation source for the Home "推荐" tab. Mirrors upstream
-/// PiliPlus's app/web recommendation switch, but defaults to web so
-/// the home feed works without requiring app-endpoint auth.
 enum HomeRecommendSource: String, CaseIterable, Identifiable, Sendable {
-    case web
-    case app
-
+    case auto, app, web, desktop
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .web: return "Web 推荐"
+        case .auto: return "自动"
         case .app: return "App 推荐"
+        case .web: return "Web 推荐"
+        case .desktop: return "桌面端推荐"
         }
     }
 
     var detail: String {
         switch self {
-        case .web: return "默认。使用网页端推荐流，冷启动更稳定。"
-        case .app: return "使用 app 端推荐流，更接近移动端推荐。"
+        case .auto: return "优先使用移动端个性化推荐。仅使用 Cookie 登录时采用桌面端推荐。"
+        case .app: return "使用移动端推荐。仅有网页 Cookie 时以访客身份请求移动端推荐。"
+        case .web: return "使用哔哩哔哩网页首页推荐。"
+        case .desktop: return "使用哔哩哔哩桌面客户端的推荐参数。"
         }
     }
 }
@@ -235,6 +234,7 @@ final class AppSettings: ObservableObject {
     /// Applies Bilibili's per-video loudness analysis on top of the base
     /// attenuation. The result never exceeds AVPlayer's unity gain.
     @AppStorage("ibili.player.loudnessNormalizationEnabled") var loudnessNormalizationEnabled: Bool = true
+    @AppStorage("ibili.sponsorBlock.server") var sponsorServer = SponsorServer.community
     @AppStorage("ibili.sponsorBlock.enabled") var sponsorBlockEnabled = true
     @AppStorage("ibili.sponsorBlock.notifications") var sponsorBlockNotifications = true
     @AppStorage("ibili.sponsorBlock.policies") private var sponsorBlockPoliciesRaw = "{}"
@@ -246,7 +246,7 @@ final class AppSettings: ObservableObject {
             SponsorCategory(rawValue: key).map { ($0, value) }
         })
         let disabled = (try? JSONDecoder().decode(Set<String>.self, from: Data(sponsorBlockDisabledVideosRaw.utf8))) ?? []
-        return SponsorConfiguration(enabled: sponsorBlockEnabled, showsNotification: sponsorBlockNotifications,
+        return SponsorConfiguration(server: sponsorServer, enabled: sponsorBlockEnabled, showsNotification: sponsorBlockNotifications,
                                     policies: policies, disabledVideos: disabled)
     }
 
@@ -268,7 +268,7 @@ final class AppSettings: ObservableObject {
     }
     @AppStorage("ibili.player.completionBehavior") private var completionBehaviorRaw: String = PlayerCompletionBehavior.pause.rawValue
     @AppStorage("ibili.player.cdnService") private var cdnServiceRaw: String = MediaCDNService.auto.rawValue
-    @AppStorage("ibili.home.recommendSource") private var homeRecommendSourceRaw: String = HomeRecommendSource.web.rawValue
+    @AppStorage("ibili.home.recommendSource") private var homeRecommendSourceRaw: String = HomeRecommendSource.auto.rawValue
 
     /// Whether the video detail page displays the canonical BV id or
     /// the legacy `av<aid>` form. Mirrors the upstream toggle.
@@ -284,7 +284,7 @@ final class AppSettings: ObservableObject {
     }
 
     var homeRecommendSource: HomeRecommendSource {
-        get { HomeRecommendSource(rawValue: homeRecommendSourceRaw) ?? .web }
+        get { HomeRecommendSource(rawValue: homeRecommendSourceRaw) ?? .auto }
         set { homeRecommendSourceRaw = newValue.rawValue }
     }
 

@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const URL_PLAYURL_WEB: &str = "https://api.bilibili.com/x/player/wbi/playurl";
 const URL_PLAYER_INFO: &str = "https://api.bilibili.com/x/player/wbi/v2";
+const URL_PLAYVIEW_OGV: &str = "https://api.bilibili.com/ogv/player/playview";
 const URL_PLAYURL_PGC: &str = "https://api.bilibili.com/pgc/player/web/v2/playurl";
 const URL_PLAYURL_TV: &str = "https://api.bilibili.com/x/tv/playurl";
 const URL_PGC_INFO: &str = "https://api.bilibili.com/pgc/view/web/season";
@@ -97,6 +98,64 @@ struct ViewPointWire {
 }
 
 #[derive(Deserialize)]
+struct OgvPlayView {
+    video_info: Option<PlayUrlRoot>,
+    watch_progress: Option<OgvWatchProgress>,
+    arc: Option<OgvArc>,
+    not_playable_reason: Option<OgvUnavailable>,
+}
+
+#[derive(Deserialize)]
+struct OgvArc {
+    #[serde(default)]
+    is_drm: bool,
+}
+
+#[derive(Deserialize)]
+struct OgvUnavailable {
+    #[serde(default, deserialize_with = "lenient_i64_value")]
+    code: i64,
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct OgvWatchProgress {
+    current_watch_progress: Option<i64>,
+    current_progress: Option<i64>,
+}
+
+impl OgvWatchProgress {
+    fn milliseconds(&self) -> i64 {
+        self.current_watch_progress
+            .or(self.current_progress)
+            .unwrap_or(0)
+    }
+}
+
+impl OgvPlayView {
+    // The upstream protocol directs DRM titles without video_info to the PGC endpoint.
+    fn into_stream(self) -> CoreResult<Option<(PlayUrlRoot, i64)>> {
+        if let Some(info) = self.video_info {
+            return Ok(Some((
+                info,
+                self.watch_progress.map_or(0, |p| p.milliseconds()),
+            )));
+        }
+        if self.arc.is_some_and(|arc| arc.is_drm) {
+            return Ok(None);
+        }
+        if let Some(reason) = self.not_playable_reason {
+            return Err(CoreError::Api {
+                code: reason.code,
+                msg: reason.message,
+            });
+        }
+        Err(CoreError::Decode("missing OGV video_info".into()))
+    }
+}
+
+#[derive(Deserialize)]
 struct PgcPlayUrlEnvelope {
     #[serde(default)]
     code: i64,
@@ -121,6 +180,7 @@ struct PgcPlayViewBusinessInfo {
 
 #[derive(Default, Deserialize)]
 struct PgcPlayUserStatus {
+    watch_progress: Option<OgvWatchProgress>,
     #[serde(default, deserialize_with = "lenient_i64_value")]
     current_watch_progress: i64,
 }
@@ -862,7 +922,7 @@ impl Core {
         cdn_selection: &str,
         codec_preference: &str,
     ) -> CoreResult<PlayUrl> {
-        match self.pgc_playurl_web_with_audio(
+        self.pgc_playurl_web_with_audio(
             aid,
             cid,
             ep_id,
@@ -871,26 +931,7 @@ impl Core {
             audio_qn,
             cdn_selection,
             codec_preference,
-        ) {
-            Ok(play) => Ok(play),
-            Err(web_err) => {
-                let web_msg =
-                    format!("pgc/player/web/v2/playurl failed → fell back to tv_durl: {web_err}");
-                eprintln!("[ibili_core] {web_msg}");
-                if ep_id <= 0 {
-                    return Err(CoreError::Internal(web_msg));
-                }
-                match self.pgc_playurl_tv_with_options(ep_id, cid, qn, cdn_selection) {
-                    Ok(mut play) => {
-                        play.debug_message = Some(web_msg);
-                        Ok(play)
-                    }
-                    Err(tv_err) => Err(CoreError::Internal(format!(
-                        "pgc web playurl failed: {web_err}; pgc tv playurl failed: {tv_err}"
-                    ))),
-                }
-            }
-        }
+        )
     }
 
     pub fn pgc_offline_playurl(
@@ -1051,7 +1092,53 @@ impl Core {
         if season_id > 0 {
             params.push(("season_id".into(), season_id.to_string()));
         }
-        WbiSigner::sign(&mut params, &wbi_key);
+        let mut ogv_params = params.clone();
+        ogv_params.extend(
+            [
+                ("biz_type", "ogv"),
+                ("scene", "normal"),
+                ("from_client", "BROWSER"),
+                ("drm_tech_type", "0"),
+                ("app_id", "100"),
+            ]
+            .map(|(k, v)| (k.into(), v.into())),
+        );
+        let response =
+            self.http
+                .get_signed_web::<OgvPlayView>(URL_PLAYVIEW_OGV, ogv_params, &wbi_key);
+        let stream = match response {
+            Ok(data) => data.into_stream()?,
+            // Keep older deployments working when the new endpoint cannot be read.
+            Err(CoreError::Network(_) | CoreError::Decode(_)) => None,
+            Err(error) => return Err(error),
+        };
+        let (info, resume_ms) = match stream {
+            Some(stream) => stream,
+            None => match self.legacy_pgc_stream(params, &wbi_key) {
+                Ok(stream) => stream,
+                Err(error) if ep_id > 0 && !matches!(error, CoreError::Api { .. }) => {
+                    return self.pgc_playurl_tv_with_options(ep_id, cid, qn, cdn_selection);
+                }
+                Err(error) => return Err(error),
+            },
+        };
+        let mut play =
+            build_playurl_from_web_response(info, qn, audio_qn, cdn_selection, codec_preference)?;
+        if let Ok(info) = self.fetch_player_info(aid, "", cid, season_id, ep_id, &wbi_key) {
+            merge_player_info(&mut play, info);
+        }
+        append_playurl_debug_message(&mut play, &activation, &identity, "pgc");
+        play.last_play_time_ms = resume_ms;
+        play.stream_type = format!("pgc_{}", play.stream_type);
+        Ok(play)
+    }
+
+    fn legacy_pgc_stream(
+        &self,
+        mut params: Vec<(String, String)>,
+        wbi_key: &crate::signer::WbiKey,
+    ) -> CoreResult<(PlayUrlRoot, i64)> {
+        WbiSigner::sign(&mut params, wbi_key);
         let body = self
             .http
             .client
@@ -1062,15 +1149,9 @@ impl Core {
             .map_err(|e| CoreError::Network(e.to_string()))?
             .text()
             .map_err(|e| CoreError::Network(e.to_string()))?;
-        let env: PgcPlayUrlEnvelope = serde_json::from_str(&body).map_err(|e| {
-            CoreError::Decode(format!(
-                "{}: {}",
-                e,
-                body.chars().take(500).collect::<String>()
-            ))
-        })?;
+        let env: PgcPlayUrlEnvelope = serde_json::from_str(&body)?;
         if env.code != 0 {
-            self.http.reject_wbi_key(env.code, &wbi_key);
+            self.http.reject_wbi_key(env.code, wbi_key);
             return Err(CoreError::Api {
                 code: env.code,
                 msg: env.message,
@@ -1082,22 +1163,13 @@ impl Core {
         let resume_ms = result
             .play_view_business_info
             .and_then(|info| info.user_status)
-            .map(|status| status.current_watch_progress)
+            .map(|status| {
+                status
+                    .watch_progress
+                    .map_or(status.current_watch_progress, |p| p.milliseconds())
+            })
             .unwrap_or(0);
-        let mut play = build_playurl_from_web_response(
-            result.video_info,
-            qn,
-            audio_qn,
-            cdn_selection,
-            codec_preference,
-        )?;
-        if let Ok(info) = self.fetch_player_info(aid, "", cid, season_id, ep_id, &wbi_key) {
-            merge_player_info(&mut play, info);
-        }
-        append_playurl_debug_message(&mut play, &activation, &identity, "pgc");
-        play.last_play_time_ms = resume_ms;
-        play.stream_type = format!("pgc_{}", play.stream_type);
-        Ok(play)
+        Ok((result.video_info, resume_ms))
     }
 
     /// Mirrors `VideoHttp.tvPlayUrl` from upstream PiliPlus.
@@ -2226,6 +2298,30 @@ mod tests {
         DashVideo, PlayUrlRoot, ViewPageWire,
     };
     use crate::dto::VideoDimension;
+
+    #[test]
+    fn ogv_uses_nested_progress_and_distinguishes_drm_from_playback_denial() {
+        fn decode(raw: &str) -> super::OgvPlayView {
+            serde_json::from_str(raw).unwrap()
+        }
+        for (progress, expected) in [
+            (r#"{"current_watch_progress":0,"current_progress":99}"#, 0),
+            (r#"{"current_progress":9300}"#, 9300),
+        ] {
+            let body = format!(r#"{{"video_info":{{"quality":64}},"watch_progress":{progress}}}"#);
+            let (info, ms) = decode(&body).into_stream().unwrap().unwrap();
+            assert_eq!((info.quality, ms), (64, expected));
+        }
+        assert!(decode(r#"{"arc":{"is_drm":true}}"#)
+            .into_stream()
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            decode(r#"{"not_playable_reason":{"code":6002105,"message":"restricted"}}"#)
+                .into_stream(),
+            Err(crate::CoreError::Api { code: 6002105, .. })
+        ));
+    }
 
     #[test]
     fn dash_video_accepts_snake_and_camel_fields_together() {

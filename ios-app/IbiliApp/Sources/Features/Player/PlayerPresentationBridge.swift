@@ -109,6 +109,22 @@ private struct PlayerHoldSpeedBadgeBackgroundModifier: ViewModifier {
     }
 }
 
+/// The PiP layer stays in the inline host when AVKit presents its native fullscreen view.
+final class PlayerInlineHostController: UIViewController {
+    let playback = AVPlayerViewController()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        addChild(playback)
+        playback.view.frame = view.bounds
+        playback.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        playback.view.backgroundColor = .black
+        view.addSubview(playback.view)
+        playback.didMove(toParent: self)
+    }
+}
+
 struct PlayerContainer: UIViewControllerRepresentable {
     let player: AVPlayer
     let pictureInPicture: PlayerPictureInPictureCoordinator
@@ -141,9 +157,10 @@ struct PlayerContainer: UIViewControllerRepresentable {
         Coordinator(parent: self)
     }
 
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        vc.loadViewIfNeeded()
+    func makeUIViewController(context: Context) -> PlayerInlineHostController {
+        let host = PlayerInlineHostController()
+        host.loadViewIfNeeded()
+        let vc = host.playback
         vc.player = player
         vc.title = title
         vc.updatesNowPlayingInfoCenter = false
@@ -170,7 +187,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
         canvas.normalFontWeight = danmakuFontWeight
         canvas.normalFontScale = CGFloat(danmakuFontScale)
         if let overlay = vc.contentOverlayView {
-            pictureInPicture.attach(player: player, to: overlay, ownerID: presentationOwnerID)
+            pictureInPicture.attach(player: player, in: host, overlay: overlay, ownerID: presentationOwnerID)
             canvas.alpha = CGFloat(danmakuEnabled ? danmakuOpacity : 0)
             let danmakuOverlay = PlayerDanmakuOverlayView(canvas: canvas)
             overlay.addSubview(danmakuOverlay)
@@ -256,10 +273,11 @@ struct PlayerContainer: UIViewControllerRepresentable {
                 context.coordinator.interactiveWindowAnchor = anchor
             }
         }
-        return vc
+        return host
     }
 
-    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
+    func updateUIViewController(_ host: PlayerInlineHostController, context: Context) {
+        let vc = host.playback
         context.coordinator.parent = self
         vc.delegate = context.coordinator
         let incomingPlayerID = ObjectIdentifier(player)
@@ -273,7 +291,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
         }
         context.coordinator.refreshFullscreenOrientationIfNeeded(controller: vc)
         if let overlay = vc.contentOverlayView {
-            pictureInPicture.attach(player: player, to: overlay, ownerID: presentationOwnerID)
+            pictureInPicture.attach(player: player, in: host, overlay: overlay, ownerID: presentationOwnerID)
         }
         context.coordinator.danmakuCanvas?.blockLevel = danmakuBlockLevel
         context.coordinator.danmakuCanvas?.preferredFrameRate = danmakuFrameRate
@@ -286,8 +304,9 @@ struct PlayerContainer: UIViewControllerRepresentable {
         context.coordinator.setHoldSpeedBadgeVisible(isTemporarySpeedBoostActive(), animated: true)
     }
 
-    static func dismantleUIViewController(_ vc: AVPlayerViewController, coordinator: Coordinator) {
-        coordinator.prepareForDismantle(controller: vc)
+    static func dismantleUIViewController(_ host: PlayerInlineHostController, coordinator: Coordinator) {
+        coordinator.parent.pictureInPicture.detach(from: host)
+        coordinator.prepareForDismantle(controller: host.playback)
     }
 
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate, UIGestureRecognizerDelegate {
@@ -319,7 +338,6 @@ struct PlayerContainer: UIViewControllerRepresentable {
 
         func prepareForDismantle(controller vc: AVPlayerViewController) {
             isDismantled = true
-            parent.pictureInPicture.detach(from: vc.contentOverlayView)
             pendingDanmakuSeek = nil
             fullscreenTransitionState.reset()
             entryInterfaceOrientation = nil

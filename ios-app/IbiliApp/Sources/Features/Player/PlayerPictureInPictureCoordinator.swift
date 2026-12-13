@@ -38,7 +38,7 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
     }
     deinit { NotificationCenter.default.removeObserver(self) }
 
-    func attach(player: AVPlayer, to overlay: UIView, ownerID: UUID) {
+    func attach(player: AVPlayer, in host: PlayerInlineHostController, overlay: UIView, ownerID: UUID) {
         inlinePresentation.attach(ownerID: ownerID)
         if source.playerLayer.player !== player {
             reset(replaced: true)
@@ -56,16 +56,11 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
                 }
             }
         }
-        if source.superview !== overlay {
+        if source.superview !== host.view {
             source.removeFromSuperview()
-            source.translatesAutoresizingMaskIntoConstraints = false
-            overlay.insertSubview(source, at: 0)
-            NSLayoutConstraint.activate([
-                source.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
-                source.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
-                source.topAnchor.constraint(equalTo: overlay.topAnchor),
-                source.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
-            ])
+            source.frame = host.view.bounds
+            source.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            host.view.insertSubview(source, at: 0)
         }
         if inlineCover.superview !== overlay {
             inlineCover.removeFromSuperview()
@@ -82,8 +77,8 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
         scene = overlay.window?.windowScene ?? scene
     }
 
-    func detach(from overlay: UIView?) {
-        guard source.superview === overlay else { return }
+    func detach(from host: PlayerInlineHostController) {
+        guard source.superview === host.view else { return }
         source.removeFromSuperview()
         inlineCover.removeFromSuperview()
         // AVPictureInPictureController retains its real AVPlayerLayer source

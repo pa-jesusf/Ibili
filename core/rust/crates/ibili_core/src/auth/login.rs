@@ -65,7 +65,7 @@ pub enum LoginResult {
 impl Core {
     pub fn auth_login(&self, method: &str, request: LoginRequest) -> CoreResult<LoginResult> {
         let http = self.login_client(method)?;
-        let mut form = app_form();
+        let mut form = app_form(&http.app_buvid);
         add_captcha(&mut form, request.captcha.as_ref());
         match method {
             "auth.cookie" => {
@@ -123,7 +123,7 @@ impl Core {
                     ("tel".into(), request.tel),
                     (
                         "login_session_id".into(),
-                        hex::encode(Md5::digest(format!("{}{timestamp}", buvid()))),
+                        hex::encode(Md5::digest(format!("{}{timestamp}", http.app_buvid))),
                     ),
                 ]);
                 let response = post(&http, "/x/passport-login/sms/send", form, None)?;
@@ -194,7 +194,7 @@ impl Core {
                 )?)?;
                 let code = str_field(&verified, "code");
                 require(code, "验证响应缺少授权码")?;
-                let mut exchange = app_form();
+                let mut exchange = app_form(&http.app_buvid);
                 exchange.extend([
                     ("code".into(), code.into()),
                     ("grant_type".into(), "authorization_code".into()),
@@ -219,13 +219,13 @@ impl Core {
         // Keep the anonymous device/cookies across CAPTCHA continuations.
         // A manual Cookie candidate must not contaminate that context or the live account.
         if method == "auth.cookie" {
-            Ok(Arc::new(HttpClient::new()?))
+            Ok(Arc::new(self.http.anonymous_client()?))
         } else {
             let mut cached = self.login_http.lock();
             if let Some(http) = cached.as_ref() {
                 return Ok(Arc::clone(http));
             }
-            let http = Arc::new(HttpClient::new()?);
+            let http = Arc::new(self.http.anonymous_client()?);
             *cached = Some(Arc::clone(&http));
             Ok(http)
         }
@@ -275,25 +275,11 @@ fn make_device_id(date: time::OffsetDateTime) -> String {
     hex::encode(bytes)
 }
 
-fn buvid() -> &'static str {
-    static BUVID: OnceLock<String> = OnceLock::new();
-    BUVID.get_or_init(|| {
-        let value = hex::encode(rand::random::<[u8; 16]>());
-        format!(
-            "XY{}{}{}{}",
-            &value[2..3],
-            &value[12..13],
-            &value[22..23],
-            value
-        )
-    })
-}
-
-fn app_form() -> Vec<(String, String)> {
+fn app_form(buvid: &str) -> Vec<(String, String)> {
     [
         ("build", "2001100"),
-        ("buvid", buvid()),
-        ("local_id", buvid()),
+        ("buvid", buvid),
+        ("local_id", buvid),
         ("c_locale", "zh_CN"),
         ("s_locale", "zh_CN"),
         ("channel", "master"),
@@ -348,7 +334,7 @@ fn post(
     form: Vec<(String, String)>,
     referer: Option<&str>,
 ) -> CoreResult<ApiEnvelope<Value>> {
-    http.post_login_form(&format!("{PASSPORT}{path}"), form, buvid(), referer)
+    http.post_login_form(&format!("{PASSPORT}{path}"), form, &http.app_buvid, referer)
 }
 
 fn data(response: ApiEnvelope<Value>) -> CoreResult<Value> {
@@ -512,18 +498,20 @@ fn challenge_from_params(url: &url::Url) -> Option<CaptchaChallenge> {
 }
 
 fn captcha_url(raw: &str) -> CoreResult<url::Url> {
-    let url = url::Url::parse(raw)
-        .map_err(|_| CoreError::Decode("无效的人机验证地址".into()))?;
+    let url = url::Url::parse(raw).map_err(|_| CoreError::Decode("无效的人机验证地址".into()))?;
     // This URL is only a container for challenge parameters, not a navigation
     // or Referer destination. Bilibili also hosts these pages on www.bilibili.com.
-    let official = url.host_str()
+    let official = url
+        .host_str()
         .is_some_and(|host| host == "bilibili.com" || host.ends_with(".bilibili.com"));
     if !matches!(url.scheme(), "https" | "http")
         || !official
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err(CoreError::InvalidArgument("人机验证地址不属于哔哩哔哩".into()));
+        return Err(CoreError::InvalidArgument(
+            "人机验证地址不属于哔哩哔哩".into(),
+        ));
     }
     Ok(url)
 }
@@ -672,17 +660,25 @@ mod tests {
                     "recaptcha_url": "https://www.bilibili.com/blackboard/activity-geetest.html?gee_gt=sms-gt&gee_challenge=sms-challenge&recaptcha_token=sms-token%2Boriginal"
                 }
             })).unwrap();
-            let LoginResult::Captcha { captcha } = sms_send_result(response, || panic!("Must not replace the SMS challenge with pre-captcha")).unwrap() else {
+            let LoginResult::Captcha { captcha } = sms_send_result(response, || {
+                panic!("Must not replace the SMS challenge with pre-captcha")
+            })
+            .unwrap() else {
                 panic!("expected captcha");
             };
             assert_eq!(captcha.gt, "sms-gt");
             assert_eq!(captcha.challenge, "sms-challenge");
             assert_eq!(captcha.token, "sms-token+original");
-            let mut form = app_form();
-            add_captcha(&mut form, Some(&CaptchaProof {
-                challenge: "widget-challenge".into(), validate: "widget-validate".into(),
-                seccode: "widget-seccode".into(), token: captcha.token,
-            }));
+            let mut form = app_form("XYtest");
+            add_captcha(
+                &mut form,
+                Some(&CaptchaProof {
+                    challenge: "widget-challenge".into(),
+                    validate: "widget-validate".into(),
+                    seccode: "widget-seccode".into(),
+                    token: captcha.token,
+                }),
+            );
             let form: std::collections::HashMap<_, _> = form.into_iter().collect();
             assert_eq!(form["recaptcha_token"], "sms-token+original");
             assert_eq!(form["gee_challenge"], "widget-challenge");
@@ -692,31 +688,60 @@ mod tests {
     }
     #[test]
     fn sms_only_requests_pre_captcha_for_missing_parameters() {
-        for url in ["", "https://www.bilibili.com/blackboard/activity-geetest.html"] {
+        for url in [
+            "",
+            "https://www.bilibili.com/blackboard/activity-geetest.html",
+        ] {
             let response = serde_json::from_value(json!({
                 "code": -105, "data": {"recaptcha_url": url}
-            })).unwrap();
-            assert!(matches!(sms_send_result(response, || challenge("g", "c", "t")).unwrap(), LoginResult::Captcha { .. }));
+            }))
+            .unwrap();
+            assert!(matches!(
+                sms_send_result(response, || challenge("g", "c", "t")).unwrap(),
+                LoginResult::Captcha { .. }
+            ));
         }
-        for url in ["not-a-url", "https://bilibili.com.evil.test/?gee_gt=g", "javascript:alert(1)"] {
-            let response = serde_json::from_value(json!({"code": -105, "data": {"recaptcha_url": url}})).unwrap();
-            assert!(sms_send_result(response, || panic!("Invalid addresses must not be hidden by pre-captcha")).is_err());
+        for url in [
+            "not-a-url",
+            "https://bilibili.com.evil.test/?gee_gt=g",
+            "javascript:alert(1)",
+        ] {
+            let response =
+                serde_json::from_value(json!({"code": -105, "data": {"recaptcha_url": url}}))
+                    .unwrap();
+            assert!(sms_send_result(response, || panic!(
+                "Invalid addresses must not be hidden by pre-captcha"
+            ))
+            .is_err());
         }
         let response = serde_json::from_value(json!({"code": 1003, "message": "rate limited", "data": {"recaptcha_url": "https://www.bilibili.com/"}})).unwrap();
-        assert!(matches!(sms_send_result(response, || panic!("API errors are not captcha requests")), Err(CoreError::Api { code: 1003, .. })));
+        assert!(matches!(
+            sms_send_result(response, || panic!("API errors are not captcha requests")),
+            Err(CoreError::Api { code: 1003, .. })
+        ));
         // Relaxing the read-only CAPTCHA parameter parser must not relax risk Referers.
         assert!(passport_url("https://www.bilibili.com/").is_err());
-        assert!(challenge_from_url("http://www.bilibili.com/?gee_gt=g&gee_challenge=c&recaptcha_token=t").is_ok());
+        assert!(challenge_from_url(
+            "http://www.bilibili.com/?gee_gt=g&gee_challenge=c&recaptcha_token=t"
+        )
+        .is_ok());
         assert!(passport_url("http://passport.bilibili.com/").is_err());
     }
     #[test]
     fn login_continuations_keep_anonymous_cookies_without_touching_live_account() {
         let core = Core::new("{}").unwrap();
-        core.http.install_web_cookies(&[("SESSDATA".into(), "live-account".into())]);
+        core.http
+            .install_web_cookies(&[("SESSDATA".into(), "live-account".into())]);
         let first = core.login_client("auth.sms.send").unwrap();
         let identity = first.snapshot_cookies();
         first.install_web_cookies(&[("captcha-session".into(), "anonymous-cookie".into())]);
-        for method in ["auth.sms.send", "auth.sms.login", "auth.captcha", "auth.risk.send", "auth.risk.verify"] {
+        for method in [
+            "auth.sms.send",
+            "auth.sms.login",
+            "auth.captcha",
+            "auth.risk.send",
+            "auth.risk.verify",
+        ] {
             let next = core.clone().login_client(method).unwrap();
             assert!(Arc::ptr_eq(&first, &next));
             let cookies = next.snapshot_cookies();
@@ -726,9 +751,19 @@ mod tests {
         }
         let manual = core.login_client("auth.cookie").unwrap();
         manual.install_web_cookies(&[("SESSDATA".into(), "unaccepted-candidate".into())]);
-        assert!(!first.snapshot_cookies().iter().any(|(name, _)| name == "SESSDATA"));
-        assert!(core.http.snapshot_cookies().contains(&("SESSDATA".into(), "live-account".into())));
-        assert!(!core.http.snapshot_cookies().iter().any(|(name, _)| name == "captcha-session"));
+        assert!(!first
+            .snapshot_cookies()
+            .iter()
+            .any(|(name, _)| name == "SESSDATA"));
+        assert!(core
+            .http
+            .snapshot_cookies()
+            .contains(&("SESSDATA".into(), "live-account".into())));
+        assert!(!core
+            .http
+            .snapshot_cookies()
+            .iter()
+            .any(|(name, _)| name == "captcha-session"));
         assert!(!core.session_snapshot().logged_in);
     }
     #[test]
@@ -745,13 +780,22 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &next));
         // Model a stale response arriving after the new anonymous context exists.
         first.install_web_cookies(&[("late-cookie".into(), "old-response".into())]);
-        assert!(!next.snapshot_cookies().iter().any(|(name, _)| name == "SESSDATA" || name == "late-cookie"));
-        assert!(core.http.snapshot_cookies().contains(&("SESSDATA".into(), "accepted-account".into())));
+        assert!(!next
+            .snapshot_cookies()
+            .iter()
+            .any(|(name, _)| name == "SESSDATA" || name == "late-cookie"));
+        assert!(core
+            .http
+            .snapshot_cookies()
+            .contains(&("SESSDATA".into(), "accepted-account".into())));
         next.install_web_cookies(&[("SESSDATA".into(), "another-candidate".into())]);
         core.logout();
         let after_logout = core.login_client("auth.password").unwrap();
         assert!(!Arc::ptr_eq(&next, &after_logout));
-        assert!(!after_logout.snapshot_cookies().iter().any(|(name, _)| name == "SESSDATA"));
+        assert!(!after_logout
+            .snapshot_cookies()
+            .iter()
+            .any(|(name, _)| name == "SESSDATA"));
         assert!(!core.session_snapshot().logged_in);
     }
     #[test]

@@ -17,6 +17,7 @@ final class SponsorVideoBadgeView: UIView {
     private var key: SponsorVideoKey?
     private var task: Task<Void, Never>?
     private var enabled = true
+    private var server = SponsorServer.community
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -57,20 +58,22 @@ final class SponsorVideoBadgeView: UIView {
     }
     @objc private func settingsChanged() {
         let newValue = AppSettings.shared.sponsorBlockEnabled
-        guard enabled != newValue else { return }
+        guard enabled != newValue || server != AppSettings.shared.sponsorServer else { return }
         enabled = newValue
         task?.cancel(); task = nil
         show(nil)
         load()
     }
     private func load() {
+        server = AppSettings.shared.sponsorServer
         enabled = AppSettings.shared.sponsorBlockEnabled
         guard window != nil, enabled, task == nil,
               let key, key.hasValidBVID else { return }
+        let repo = SponsorBlockRepository.forServer(server)
         task = Task { [weak self] in
             // Recycled cards that fly past the viewport need no lookup.
             do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
-            let category = await SponsorBlockRepository.shared.label(for: key)
+            let category = await repo.label(for: key)
             guard !Task.isCancelled, let self, self.key == key, self.enabled else { return }
             self.task = nil
             self.show(category)

@@ -2,27 +2,40 @@ import Foundation
 
 actor SponsorBlockRepository {
     typealias Fetch = @Sendable (SponsorVideoKey, TaskPriority) async throws -> SponsorAnnotations
-    static let shared = SponsorBlockRepository(
-        directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Ibili/SponsorSegments", isDirectory: true),
-        fetch: { try await CoreClient.shared.fetchSponsorAnnotations($0, priority: $1) }
-    )
+    typealias FetchLabels = @Sendable (String) async throws -> SponsorLabelBucket
+    @MainActor private static var repositories: [String: SponsorBlockRepository] = [:]
+
+    @MainActor static func forServer(_ server: String) -> SponsorBlockRepository {
+        if let existing = repositories[server] { return existing }
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let folder = server == SponsorServer.community ? "Ibili/SponsorSegments"
+            : "Ibili/SponsorServers/\(SponsorServer.digest(server))"
+        let repo = SponsorBlockRepository(directory: caches.appendingPathComponent(folder), server: server,
+            fetchLabels: { try await CoreClient.shared.fetchSponsorLabels(prefix: $0, server: server) },
+            fetch: { try await CoreClient.shared.fetchSponsorAnnotations($0, server: server, priority: $1) })
+        repositories[server] = repo
+        return repo
+    }
+
+    private let server: String
+    private let fetchLabels: FetchLabels?
+    private var buckets: [String: (labels: [SponsorVideoLabel]?, expires: Date)] = [:]
+    private var labelFlight: (id: UUID, prefix: String, task: Task<SponsorLabelBucket, Error>)?
+    // nil once a valid labels response has confirmed support.
+    private var unconfirmedMisses: Int? = 0
+    private var nextProbe = Date.distantPast
     static let offlineFileName = "sponsor_segments.json"
     private let store: SponsorCacheStore
-    private let resolveDefaultCID: @Sendable (String) async throws -> Int64
-    private var defaultCIDs: [String: (cid: Int64, date: Date)] = [:]
     private var activeLabelLookups = 0
     private let fetch: Fetch
     private var memory: [SponsorVideoKey: SponsorSnapshot] = [:]
     private var flights: [SponsorVideoKey: (id: UUID, task: Task<SponsorSnapshot, Error>)] = [:]
     private var epoch = 0
 
-    init(directory: URL,
-         resolveDefaultCID: @escaping @Sendable (String) async throws -> Int64 = { bvid in
-             try await CoreClient.shared.perform(priority: .utility) { try $0.videoViewCid(bvid: bvid) }
-         },
+    init(directory: URL, server: String = SponsorServer.community, fetchLabels: FetchLabels? = nil,
          fetch: @escaping Fetch) {
-        self.resolveDefaultCID = resolveDefaultCID
+        self.server = server
+        self.fetchLabels = fetchLabels
         store = SponsorCacheStore(directory: directory)
         self.fetch = fetch
     }
@@ -38,11 +51,9 @@ actor SponsorBlockRepository {
         return disk
     }
 
-    private var labelRetryAfter = Date.distantPast
-
     func label(for card: SponsorVideoKey) async -> SponsorCategory? {
         guard card.hasValidBVID else { return nil }
-        // Bound background work, including CID resolution. Waiting rows
+        // Bound background work for visible badges. Waiting rows
         // cancel on reuse; playback refreshes bypass this limit.
         while activeLabelLookups >= 2 {
             do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return nil }
@@ -51,29 +62,55 @@ actor SponsorBlockRepository {
         activeLabelLookups += 1
         defer { activeLabelLookups -= 1 }
 
-        let key: SponsorVideoKey
-        if card.isValid {
-            key = card
-        } else if let known = defaultCIDs[card.bvid], Date().timeIntervalSince(known.date) < 3600 {
-            key = SponsorVideoKey(bvid: card.bvid, cid: known.cid)
-        } else {
-            guard Date() >= labelRetryAfter,
-                  let cid = try? await resolveDefaultCID(card.bvid), cid > 0 else { return nil }
-            if defaultCIDs.count >= 500, let oldest = defaultCIDs.min(by: { $0.value.date < $1.value.date })?.key {
-                defaultCIDs[oldest] = nil
+        if let labels = await prefixLabels(for: card.bvid) {
+            return labels.first { $0.bvid == card.bvid }?.category
+        }
+        // No bulk endpoint: only show explicit full labels already synced during playback.
+        // Scrolling must not issue a detail + segment request for every visible card.
+        guard card.isValid else { return nil }
+        return await cached(card)?.fullLabel
+    }
+
+    // Some compatible servers return 404 for an empty prefix. That response only
+    // describes this prefix. A 405/501 explicitly disables the route for the server.
+    private func prefixLabels(for bvid: String) async -> [SponsorVideoLabel]? {
+        guard let fetchLabels else { return nil }
+        let prefix = String(SponsorServer.digest(bvid).prefix(4))
+        let expected = epoch
+        while !Task.isCancelled, epoch == expected {
+            if let bucket = buckets[prefix], bucket.expires > Date() { return bucket.labels }
+            guard Date() >= nextProbe else { return nil }
+            if labelFlight == nil {
+                labelFlight = (UUID(), prefix, Task { try await fetchLabels(prefix) })
             }
-            defaultCIDs[card.bvid] = (cid, Date())
-            key = SponsorVideoKey(bvid: card.bvid, cid: cid)
+            guard let flight = labelFlight else { return nil }
+            let result = await flight.task.result
+            if labelFlight?.id == flight.id {
+                labelFlight = nil
+                switch result {
+                case .success(let bucket) where bucket.status != .unsupported:
+                    if bucket.status == .supported {
+                        unconfirmedMisses = nil
+                    } else if let misses = unconfirmedMisses {
+                        unconfirmedMisses = misses + 1
+                        // An undefined route can also return 404 for every prefix.
+                        if misses >= 1 { nextProbe = Date().addingTimeInterval(60) }
+                    }
+                    if buckets.count >= 512, let oldest = buckets.min(by: { $0.value.expires < $1.value.expires })?.key {
+                        buckets[oldest] = nil
+                    }
+                    let labels = unconfirmedMisses == nil ? (bucket.labels ?? []) : nil
+                    buckets[flight.prefix] = (labels, Date().addingTimeInterval(3600))
+                case .success:
+                    buckets.removeAll()
+                    unconfirmedMisses = 0
+                    nextProbe = Date().addingTimeInterval(3600)
+                case .failure:
+                    nextProbe = Date().addingTimeInterval(60)
+                }
+            }
         }
-        let cached = await cached(key)
-        if let cached, cached.isFresh(at: Date()) { return cached.fullLabel }
-        guard !Task.isCancelled, Date() >= labelRetryAfter else { return cached?.fullLabel }
-        do {
-            return try await refresh(key, priority: .utility).fullLabel
-        } catch {
-            if !(error is CancellationError) { labelRetryAfter = Date().addingTimeInterval(60) }
-            return cached?.fullLabel
-        }
+        return nil
     }
 
     func refresh(_ key: SponsorVideoKey, priority: TaskPriority = .userInitiated) async throws -> SponsorSnapshot {
@@ -84,7 +121,7 @@ actor SponsorBlockRepository {
         let fetch = self.fetch
         let task = Task {
             let annotations = try await fetch(key, priority)
-            return SponsorSnapshot(schemaVersion: 2, key: key, fetchedAt: Date(), segments: annotations.segments,
+            return SponsorSnapshot(server: server, schemaVersion: 2, key: key, fetchedAt: Date(), segments: annotations.segments,
                                   fullLabel: annotations.fullLabel)
         }
         flights[key] = (id, task)
@@ -115,9 +152,12 @@ actor SponsorBlockRepository {
 
     func clear() async {
         epoch += 1
+        labelFlight?.task.cancel()
+        labelFlight = nil
+        buckets.removeAll()
+        unconfirmedMisses = 0
+        nextProbe = .distantPast
         memory.removeAll()
-        defaultCIDs.removeAll()
-        labelRetryAfter = .distantPast
         // Old readers may still finish, but cannot restore the cleared cache.
         flights.removeAll()
         store.invalidate(to: epoch)

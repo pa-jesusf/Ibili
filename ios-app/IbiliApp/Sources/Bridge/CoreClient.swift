@@ -22,13 +22,20 @@ public final class CoreClient: @unchecked Sendable {
     public static let shared = CoreClient()
 
     private final class Context: @unchecked Sendable {
+        private static let configuration: String = {
+            let defaults = UserDefaults.standard
+            let key = "ibili.appDeviceSeed"
+            let seed = defaults.string(forKey: key) ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            defaults.set(seed, forKey: key)
+            return String(decoding: (try? JSONEncoder().encode(["device_seed": seed])) ?? Data(), as: UTF8.self)
+        }()
         let handle: OpaquePointer?
         let transport: (@Sendable (String, String) throws -> String)?
         let generation = UUID()
         init(transport: (@Sendable (String, String) throws -> String)? = nil) {
             self.transport = transport
             if transport != nil { handle = nil; return }
-            guard let handle = "{}".withCString({ ibili_core_new($0) }) else {
+            guard let handle = Self.configuration.withCString({ ibili_core_new($0) }) else {
                 fatalError("ibili_core_new returned null")
             }
             self.handle = handle
@@ -80,9 +87,16 @@ public final class CoreClient: @unchecked Sendable {
 
     // MARK: - Dispatch
 
-    func fetchSponsorAnnotations(_ key: SponsorVideoKey, priority: TaskPriority) async throws -> SponsorAnnotations {
-        try await BlockingWorkQueue.community.run(priority: priority) {
-            try self.call("sponsor_block.annotations", args: key)
+    func fetchSponsorAnnotations(_ key: SponsorVideoKey, server: String = SponsorServer.community, priority: TaskPriority) async throws -> SponsorAnnotations {
+        struct Request: Encodable { let bvid: String; let cid: Int64; let server: String }
+        return try await BlockingWorkQueue.community.run(priority: priority) {
+            try self.call("sponsor_block.annotations", args: Request(bvid: key.bvid, cid: key.cid, server: server))
+        }
+    }
+
+    func fetchSponsorLabels(prefix: String, server: String) async throws -> SponsorLabelBucket {
+        try await BlockingWorkQueue.community.run(priority: .utility) {
+            try self.call("sponsor_block.labels", args: ["server": server, "prefix": prefix])
         }
     }
 
@@ -216,7 +230,7 @@ public final class CoreClient: @unchecked Sendable {
     // HttpClient/Jar and the internal session are thread-safe; auth's anonymous
     // cookie sequence and remote mutations retain their own serial boundary.
     private static let concurrentSafeMethods: Set<String> = [
-        "sponsor_block.annotations",
+        "sponsor_block.annotations", "sponsor_block.labels",
         "session.check", "feed.home", "feed.popular", "live.feed", "live.room_info",
         "live.playurl", "live.danmaku_info", "live.danmaku_history", "video.playurl",
         "video.offline_playurl", "pgc.playurl", "pgc.offline_playurl", "pgc.season",
@@ -273,9 +287,9 @@ public final class CoreClient: @unchecked Sendable {
         try call(action.rawValue, args: request, decoding: LoginResultDTO.self)
     }
 
-    public func feedHome(idx: Int64 = 0, ps: Int64 = 20, source: String = "web") throws -> FeedPageDTO {
-        struct A: Encodable { let idx: Int64; let ps: Int64; let source: String }
-        return try call("feed.home", args: A(idx: idx, ps: ps, source: source), decoding: FeedPageDTO.self)
+    public func feedHome(idx: Int64 = 0, ps: Int64 = 20, source: String = "auto", refresh: Bool = false) throws -> FeedPageDTO {
+        struct A: Encodable { let idx: Int64; let ps: Int64; let source: String; let refresh: Bool }
+        return try call("feed.home", args: A(idx: idx, ps: ps, source: source, refresh: refresh), decoding: FeedPageDTO.self)
     }
 
     public func feedPopular(pn: Int64 = 1, ps: Int64 = 20) throws -> FeedPageDTO {

@@ -91,7 +91,7 @@ impl Core {
             ("auth_code".into(), auth_code.into()),
             ("local_id".into(), "0".into()),
         ];
-        let http = crate::http::HttpClient::new()?;
+        let http = self.http.anonymous_client()?;
         match http.post_signed_app::<PollData>(URL_POLL, params) {
             Ok(d) => {
                 let now = std::time::SystemTime::now()

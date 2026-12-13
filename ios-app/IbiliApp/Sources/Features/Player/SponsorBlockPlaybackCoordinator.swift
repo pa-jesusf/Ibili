@@ -41,7 +41,7 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
     @Published private(set) var noticeSecondsRemaining = 0
     @Published private(set) var key: SponsorVideoKey?
     private let sessionID: PlayerSessionID
-    private let repository: SponsorBlockRepository
+    private let repository: SponsorBlockRepository?
     private weak var player: AVPlayer?
     private weak var item: AVPlayerItem?
     private var boundaryToken: Any?
@@ -72,7 +72,7 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
     private var dismissedManualIDs: Set<String> = []
     static let noticeDuration: TimeInterval = 6
 
-    init(sessionID: PlayerSessionID, repository: SponsorBlockRepository = .shared,
+    init(sessionID: PlayerSessionID, repository: SponsorBlockRepository? = nil,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.sessionID = sessionID
         self.repository = repository
@@ -126,6 +126,13 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
     }
 
     func configure(_ value: SponsorConfiguration) {
+        if value.server != configuration.server, let player, let item, let key {
+            let directories = offlineDirectories
+            detach()
+            bind(player: player, item: item, key: key, offlineOnly: offlineOnly, offlineDirectories: directories,
+                 configuration: value, playbackAllowed: playbackAllowed)
+            return
+        }
         let wasEnabled = key.map { configuration.isEnabled(for: $0.bvid) } ?? false
         configuration = value
         guard let key, key.isValid else { return }
@@ -175,10 +182,13 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
         let canSynchronize = configuration.isEnabled(for: key.bvid)
         if canSynchronize { installJumpObserver() }
         syncState = canSynchronize ? .loading : .disabled
-        syncTask = Task { [weak self, repository, offlineDirectories, offlineOnly] in
+        let server = configuration.server
+        let repository = repository ?? SponsorBlockRepository.forServer(server)
+        syncTask = Task { [weak self, offlineDirectories, offlineOnly] in
             var cached = await repository.cached(key)
             for directory in offlineDirectories {
                 if let pinned = await repository.cached(key, offlineDirectory: directory),
+                   offlineOnly || (pinned.server ?? SponsorServer.community) == server,
                    cached == nil || pinned.fetchedAt > cached!.fetchedAt { cached = pinned }
             }
             guard let self, self.matches(expected, player: player, item: item), self.syncGeneration == syncID, !Task.isCancelled else { return }
@@ -337,7 +347,9 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
             }
             seek(to: interval.end)
         case .skipped(_, let from, _):
-            userWillSeek(to: from)
+            // Keep the completed skip's receipt until the backward seek completes.
+            // AVKit may still deliver the forward jump after the user taps undo.
+            recordUserSeek(to: from)
             seek(to: from)
         }
     }
@@ -361,6 +373,7 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
     func userWillSeek(to seconds: Double) {
         guard seconds.isFinite, seconds >= 0 else { return }
         seekEventWatermark = DispatchTime.now().uptimeNanoseconds
+        completedSeek = nil
         recordUserSeek(to: seconds)
     }
 
@@ -369,7 +382,6 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
         seekTask?.cancel(); seekTask = nil
         ownSeekTarget = nil
         submittedSeekID = nil
-        completedSeek = nil
         initialPosition = nil
         lastUserSeekPosition = seconds
         timeline.seekedByUser(to: seconds)
@@ -412,9 +424,8 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
               target.isFinite, target >= 0, target <= item.duration.seconds else { return }
         let expected = generation
         seekEventWatermark = DispatchTime.now().uptimeNanoseconds
-        let seekTime = automatic != nil || target > player.currentTime().seconds
-            ? forwardTime(target, duration: item.duration)
-            : CMTime(seconds: target, preferredTimescale: 600_000)
+        // Round toward the inside of the interval when undoing at its first frame.
+        let seekTime = forwardTime(target, duration: item.duration)
         let resolvedTarget = seekTime.seconds
         let seekID = UUID()
         seekGeneration = seekID

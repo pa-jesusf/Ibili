@@ -176,7 +176,7 @@ impl Core {
         };
         let mut params: Vec<(String, String)> = vec![
             ("type".into(), kind.into()),
-            ("features".into(), "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,editable".into()),
+            ("features".into(), "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2,forwardListHidden,ugcDelete,onlyfansQaCard,commentsNewVersion,avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardVote,eva3CardUser".into()),
         ];
         if !offset.is_empty() {
             params.push(("offset".into(), offset.into()));
@@ -207,7 +207,7 @@ impl Core {
             ("offset".into(), offset.into()),
             (
                 "features".into(),
-                "itemOpusStyle,opusBigCover,onlyfansVote,onlyfansAssetsV2,decorationCard".into(),
+                "itemOpusStyle,opusBigCover,onlyfansVote,endFooterHidden,decorationCard,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,editable,opusPrivateVisible,avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardVote,eva3CardUser".into(),
             ),
             ("web_location".into(), "333.999".into()),
         ];

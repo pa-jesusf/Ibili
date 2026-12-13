@@ -43,8 +43,10 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(_config_json: &str) -> CoreResult<Self> {
-        let http = http::HttpClient::new()?;
+    pub fn new(config_json: &str) -> CoreResult<Self> {
+        let config: serde_json::Value = serde_json::from_str(config_json).unwrap_or_default();
+        let http =
+            http::HttpClient::with_device_seed(config["device_seed"].as_str().unwrap_or(""))?;
         Ok(Self {
             http: Arc::new(http),
             // PiliPlus's AnonymousAccount retains Passport cookies between

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SponsorBlockSettingsView: View {
     @EnvironmentObject private var settings: AppSettings
+    @State private var serverDraft = ""
     @State private var clearing = false
     @State private var cleared = false
     var body: some View {
@@ -11,7 +12,29 @@ struct SponsorBlockSettingsView: View {
                 Toggle("显示自动跳过提示", isOn: $settings.sponsorBlockNotifications)
                     .disabled(!settings.sponsorBlockEnabled)
             } footer: {
-                Text("按需获取社区标记。启用后会向 BilibiliSponsorBlock 服务发送可见视频卡片或当前播放视频的 BV 号和分 P 标识，不发送登录凭据。")
+                Text("浏览卡片时用 BV 号的哈希前缀查询整片标签。播放或下载视频时使用 BV 号和分 P 标识获取片段。")
+            }
+            Section("社区服务地址") {
+                TextField("https://…", text: $serverDraft, axis: .vertical)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if SponsorServer.normalize(serverDraft) == nil && !serverDraft.isEmpty {
+                    Text("请输入完整的 HTTPS 服务地址，可包含服务路径。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Button("保存地址") {
+                    if let url = SponsorServer.normalize(serverDraft) {
+                        settings.sponsorServer = url
+                        serverDraft = url
+                    }
+                }
+                .disabled(SponsorServer.normalize(serverDraft).map { $0 == settings.sponsorServer } ?? true)
+                Button("恢复默认地址") {
+                    settings.sponsorServer = SponsorServer.community
+                    serverDraft = settings.sponsorServer
+                }
+                .disabled(serverDraft == SponsorServer.community && settings.sponsorServer == SponsorServer.community)
             }
             Section("片段类型") {
                 ForEach(SponsorCategory.allCases) { category in
@@ -42,7 +65,7 @@ struct SponsorBlockSettingsView: View {
                 Button(cleared ? "片段缓存已清理" : "清理片段缓存") {
                     clearing = true
                     Task {
-                        await SponsorBlockRepository.shared.clear()
+                        await SponsorBlockRepository.forServer(settings.sponsorServer).clear()
                         clearing = false
                         cleared = true
                     }
@@ -53,9 +76,12 @@ struct SponsorBlockSettingsView: View {
             }
             Section {
                 Link("空降助手社区维护版", destination: URL(string: "https://github.com/yingluom/BilibiliSponsorBlock")!)
-                Link("社区标注数据与许可", destination: URL(string: "https://bili-community-segments-pilot-20261205.young-heart-7bbd.workers.dev/community/license")!)
+                if settings.sponsorServer == SponsorServer.community {
+                    Link("社区标注数据与许可", destination: URL(string: SponsorServer.community + "/license")!)
+                }
             }
         }
+        .onAppear { serverDraft = settings.sponsorServer }
         .navigationTitle("空降助手")
         .navigationBarTitleDisplayMode(.inline)
         .tint(IbiliTheme.accent)

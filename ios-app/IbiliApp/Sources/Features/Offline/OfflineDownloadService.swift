@@ -472,14 +472,17 @@ final class OfflineDownloadService: ObservableObject {
             writeMetadata(metadata, to: directory)
             if AppSettings.shared.sponsorBlockEnabled {
                 let key = SponsorVideoKey(bvid: metadata.bvid, cid: metadata.cid)
-                let repository = SponsorBlockRepository.shared
+                let server = AppSettings.shared.sponsorServer
+                let repository = SponsorBlockRepository.forServer(server)
                 // Community annotations are optional; their service must not
                 // hold up completion or turn a successful download into failure.
                 Task {
                     guard key.isValid else { return }
                     if let cached = await repository.cached(key), cached.isFresh(at: Date()) {
+                        guard AppSettings.shared.sponsorServer == server else { return }
                         await repository.pin(cached, to: directory)
                     } else if let snapshot = try? await repository.refresh(key) {
+                        guard AppSettings.shared.sponsorServer == server else { return }
                         await repository.pin(snapshot, to: directory)
                     }
                 }

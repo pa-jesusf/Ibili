@@ -188,7 +188,7 @@ impl Core {
             URL_OPUS_DETAIL,
             vec![
                 ("timezone_offset".into(), "-480".into()),
-                ("features".into(), "htmlNewStyle".into()),
+                ("features".into(), "onlyfansVote,onlyfansAssetsV2,onlyfansOpusCard,decorationCard,htmlNewStyle,ugcDelete,editable,opusPrivateVisible,opusTribeeApprovedThread,opusTribeeRejectThread,opusTribeeFeatured,opusTribeeModifyCategory,opusTribeeRemoveThread,opusTribeeCoin,tribeeEdit,avatarAutoTheme,avatarTypeOpus,sunflowerStyle,articleEnhance,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardVote,eva3CardUser".into()),
                 ("id".into(), opus_id.to_string()),
             ],
             &key,
