@@ -246,8 +246,8 @@ final class SharedInfrastructureTests: XCTestCase {
 
 @MainActor
 final class VideoDetailRepositoryTests: XCTestCase {
-    private func view(_ title: String) throws -> VideoViewDTO {
-        let json = #"{"aid":1,"bvid":"BV1fk4y1E7r3","cid":10,"title":"\#(title)","cover":"","desc":"","desc_v2":[],"duration_sec":10,"pubdate":0,"ctime":0,"videos":1,"stat":{"view":0,"danmaku":0,"reply":0,"favorite":0,"coin":0,"share":0,"like":0},"owner":{"mid":1,"name":"","face":""},"pages":[],"tags":[],"honor":[],"redirect_url":""}"#
+    private func view(_ title: String, aid: Int64 = 1) throws -> VideoViewDTO {
+        let json = #"{"aid":\#(aid),"bvid":"BV1fk4y1E7r3","cid":10,"title":"\#(title)","cover":"","desc":"","desc_v2":[],"duration_sec":10,"pubdate":0,"ctime":0,"videos":1,"stat":{"view":0,"danmaku":0,"reply":0,"favorite":0,"coin":0,"share":0,"like":0},"owner":{"mid":1,"name":"","face":""},"pages":[],"tags":[],"honor":[],"redirect_url":""}"#
         return try JSONDecoder().decode(VideoViewDTO.self, from: Data(json.utf8))
     }
     func testOfflineIntroDoesNotRequestRelatedUntilSelectedAndRetryIsExplicit() async throws {
@@ -329,6 +329,22 @@ final class VideoDetailRepositoryTests: XCTestCase {
         XCTAssertEqual(model.view?.tags, ["test"])
         XCTAssertEqual(tags.count, 1)
         XCTAssertEqual(loads, 1)
+    }
+
+    func testOfflineCaptureSurvivesOverviewCacheEvictionDuringTags() async throws {
+        var pending: CheckedContinuation<[String], Never>?
+        let repository = VideoDetailRepository(load: { aid, _ in
+            try self.view("v\(aid)", aid: aid)
+        }, loadTags: { _ in await withCheckedContinuation { pending = $0 } })
+        let capture = Task { try await repository.detail(aid: 1, bvid: "") }
+        await settle { pending != nil }
+        for aid: Int64 in 2...14 {
+            _ = try await repository.overview(aid: aid, bvid: "")
+        }
+        pending?.resume(returning: ["one"])
+        let detail = try await capture.value
+        XCTAssertEqual(detail.title, "v1")
+        XCTAssertEqual(detail.tags, ["one"])
     }
 
     func testTagsCannotOverwriteARefreshedVideo() async throws {

@@ -48,18 +48,24 @@ final class VideoDetailRepository {
     func includingTags(_ overview: VideoViewDTO) async throws -> VideoViewDTO {
         try Task.checkCancellation()
         guard let loadTags, overview.tags.isEmpty, overview.aid > 0 else { return overview }
-        guard generation() == session,
-              let index = cached.firstIndex(where: { $0.value.aid == overview.aid && $0.value.bvid == overview.bvid })
-        else { throw CancellationError() }
+        let requestedSession = generation()
+        guard requestedSession == session else { throw CancellationError() }
+        let matches: (Cached) -> Bool = {
+            $0.value.aid == overview.aid && $0.value.bvid == overview.bvid
+        }
+        guard let index = cached.firstIndex(where: matches) else { return overview }
         let id = cached[index].id
         let task = cached[index].tags ?? Task { (try? await loadTags(overview.aid)) ?? [] }
         cached[index].tags = task
         let tags = await task.value
-        guard generation() == session, let current = cached.firstIndex(where: { $0.id == id }) else {
-            throw CancellationError()
-        }
-        cached[current].value.tags = tags
         try Task.checkCancellation()
+        guard generation() == requestedSession else { throw CancellationError() }
+        // Eviction during a slow optional request must not discard an offline
+        // snapshot. A newer revision of this video still supersedes this one.
+        if let current = cached.firstIndex(where: matches) {
+            guard cached[current].id == id else { throw CancellationError() }
+            cached[current].value.tags = tags
+        }
         var value = overview
         value.tags = tags
         return value
