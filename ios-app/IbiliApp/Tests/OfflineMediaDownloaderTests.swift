@@ -3,6 +3,30 @@ import XCTest
 @testable import Ibili
 
 final class OfflineMediaDownloaderTests: XCTestCase {
+    func testRateUsesTransportBytesAndCheckpointUsesOnlyVerifiedBlocks() {
+        let meter = OfflineTransferMeter(total: 12000, verified: 4000, now: 0)
+        meter.receive(2000)
+        XCTAssertEqual(meter.sample(now: 0.5).speed, 4000)
+        meter.update(verified: 8000, active: 2)
+        let sample = meter.sample(now: 1)
+        XCTAssertEqual(sample.speed, 2000)
+        XCTAssertEqual(sample.bytes, 8000)
+        XCTAssertEqual(sample.concurrency, 2)
+        XCTAssertEqual(meter.sample(now: 5).speed, 0)
+    }
+
+    func testDuplicateFailuresBackOffOnceAndRespectPlaybackBudget() {
+        var window = OfflineDownloadWindow()
+        XCTAssertEqual(window.limit(budget: 6), 6)
+        window.completed(retried: true, now: 1)
+        window.completed(retried: true, now: 2)
+        XCTAssertEqual(window.limit(budget: 6), 3)
+        XCTAssertEqual(window.limit(budget: 1), 1)
+        for _ in 0..<3 { window.completed(retried: false, now: 5) }
+        XCTAssertEqual(window.limit(budget: 6), 4)
+        XCTAssertEqual(window.limit(budget: 2), 2)
+    }
+
     func testRangedHTTPResumeRechecksOnlyDamagedBlocksAndVersionChange() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

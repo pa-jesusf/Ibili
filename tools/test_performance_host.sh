@@ -29,7 +29,7 @@ xcrun swiftc -swift-version 5 -enable-testing -emit-library -emit-module -module
     "$SOURCES/Features/Search/SearchViewModel.swift" "$SOURCES/Features/Search/SearchTypes.swift" \
     "$SOURCES/Features/Search/RootSearchState.swift" \
     "$SOURCES/Features/Search/SearchCategories.swift" "$SOURCES/Features/VideoDetail/VideoInteractionService.swift" \
-    "$SOURCES/Features/Offline/OfflineMediaDownloader.swift" \
+    "$SOURCES/Features/Offline/OfflineMediaDownloader.swift" "$SOURCES/Features/Offline/OfflineTransferPolicy.swift" \
     "$SOURCES/Features/Player/Proxy/MediaTransfer.swift" "$SOURCES/Features/Player/Proxy/ProxyURLLoader.swift" \
     "$SOURCES/Features/Player/Proxy/ISOBMFFParser.swift" "$SOURCES/Features/Player/Proxy/HLSPlaylistBuilder.swift" \
     "$SOURCES/Features/Player/Proxy/LocalHLSProxy.swift" \

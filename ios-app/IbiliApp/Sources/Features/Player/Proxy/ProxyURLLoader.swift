@@ -49,7 +49,8 @@ final class ProxyURLLoader: @unchecked Sendable {
         return size
     }
 
-    func fetch(url: URL, range: ClosedRange<UInt64>, priority: Float = URLSessionTask.highPriority) async throws -> RangeResponse {
+    func fetch(url: URL, range: ClosedRange<UInt64>, priority: Float = URLSessionTask.highPriority,
+               onReceive: (@Sendable (Int) -> Void)? = nil) async throws -> RangeResponse {
         try Task.checkCancellation()
         if url.isFileURL { return try fetchFile(url: url, range: range) }
         var req = URLRequest(url: url)
@@ -57,7 +58,7 @@ final class ProxyURLLoader: @unchecked Sendable {
         req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         let task = session.dataTask(with: req)
         task.priority = priority
-        let receiver = RangeReceiver(range: range)
+        let receiver = RangeReceiver(range: range, onReceive: onReceive)
         task.delegate = receiver
         let start = ProcessInfo.processInfo.systemUptime
         do {
@@ -77,14 +78,15 @@ final class ProxyURLLoader: @unchecked Sendable {
     }
 
     func read(_ resource: MediaResource, urls: [URL], range: Range<Int64>,
-              retain: Bool, automatic: Bool) async throws -> Data {
+              retain: Bool, automatic: Bool, onReceive: (@Sendable (Int) -> Void)? = nil) async throws -> Data {
         try await MediaByteStore.shared.read(resource, range: range, retain: retain) { [self] missing in
             var last: Error = ProxyLoaderError.allCandidatesFailed
             let candidates = automatic ? MediaNetwork.shared.rank(urls) : urls
             for url in candidates {
                 do {
                     let response = try await fetch(url: url, range: UInt64(missing.lowerBound)...UInt64(missing.upperBound - 1),
-                                                   priority: retain ? URLSessionTask.highPriority : URLSessionTask.lowPriority)
+                                                   priority: retain ? URLSessionTask.highPriority : URLSessionTask.lowPriority,
+                                                   onReceive: onReceive)
                     guard response.totalBytes == resource.size,
                           resource.validator == nil || response.validator == resource.validator else {
                         throw ProxyLoaderError.invalidRange
@@ -233,7 +235,12 @@ private final class RangeReceiver: NSObject, URLSessionDataDelegate, @unchecked 
     private enum State { case pending, running, cancelled }
     private let state = OSAllocatedUnfairLock(initialState: State.pending)
 
-    init(range: ClosedRange<UInt64>) { self.range = range }
+    private let onReceive: (@Sendable (Int) -> Void)?
+
+    init(range: ClosedRange<UInt64>, onReceive: (@Sendable (Int) -> Void)?) {
+        self.range = range
+        self.onReceive = onReceive
+    }
 
     func start(_ task: URLSessionDataTask, continuation: CheckedContinuation<ProxyURLLoader.RangeResponse, Error>) {
         // A cancelled suspended URLSessionTask can deliver its completion
@@ -278,6 +285,7 @@ private final class RangeReceiver: NSObject, URLSessionDataDelegate, @unchecked 
             return
         }
         result?.data.append(data)
+        onReceive?(data.count)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

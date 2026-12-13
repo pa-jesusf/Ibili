@@ -147,59 +147,17 @@ struct OfflineMediaDownloader {
         }
         // Interleave the first audio and video blocks, including small files.
         todo.sort { ($0.range.lowerBound, $0.track) < ($1.range.lowerBound, $1.track) }
-        // Keep the desired width separate from transient playback pressure.
-        var limit = 3
-        var lastBytes = completed
-        var lastTime = ProcessInfo.processInfo.systemUptime
-        var priorSpeed: Double = 0
-        var sampleTime = lastTime
-        var sampleBytes = completed
-        var baseline: Double = 0
-        var next = 0
-        var active = 0
-        await progress(Progress(bytes: completed, total: total, speed: 0, concurrency: min(limit, MediaNetwork.shared.downloadLimit)))
-        try await withThrowingTaskGroup(of: Piece.self) { group in
-            while next < todo.count || active > 0 {
-                try Task.checkCancellation()
-                let maximum = min(limit, MediaNetwork.shared.downloadLimit)
-                while active < maximum && next < todo.count {
-                    let block = todo[next]
-                    let track = tracks[block.track]
-                    group.addTask(priority: .utility) { try await write(block, to: track) }
-                    active += 1
-                    next += 1
-                }
-                guard let piece = try await group.next() else { break }
-                active -= 1
-                let block = piece.block
-                let index = block.track
-                tracks[index].checkpoint.hashes[block.range.lowerBound] = piece.digest
-                try save(tracks[index])
-                await store.publish(tracks[index].checkpoint.resource, range: block.range,
-                                    file: tracks[index].file, digest: piece.digest)
-                completed += Int64(block.range.count)
-                let now = ProcessInfo.processInfo.systemUptime
-                let elapsed = now - lastTime
-                // Measure throughput independently of UI progress. A fast
-                // link can complete many pieces in one sampling interval.
-                if piece.retried || now - sampleTime >= 1 {
-                    let rate = Double(completed - sampleBytes) / max(now - sampleTime, 0.001)
-                    if piece.retried { limit = max(1, limit / 2) }
-                    else if rate > baseline * 1.1, limit < MediaNetwork.shared.downloadLimit { limit += 1 }
-                    else if rate < baseline * 0.85 { limit = max(limit - 1, 1) }
-                    baseline = piece.retried ? 0 : rate
-                    sampleTime = now
-                    sampleBytes = completed
-                }
-                if elapsed >= 0.4 || completed == total {
-                    let speed = Double(completed - lastBytes) / max(elapsed, 0.001)
-                    priorSpeed = priorSpeed == 0 ? speed : priorSpeed * 0.5 + speed * 0.5
-                    await progress(Progress(bytes: completed, total: total, speed: priorSpeed, concurrency: maximum))
-                    lastBytes = completed
-                    lastTime = now
-                }
-            }
+        let meter = OfflineTransferMeter(total: total, verified: completed)
+        let reporter = Task { await meter.report(untilCancelled: progress) }
+        do {
+            try await downloadBlocks(todo, tracks: &tracks, meter: meter, completed: &completed)
+        } catch {
+            reporter.cancel()
+            await reporter.value
+            throw error
         }
+        reporter.cancel()
+        await reporter.value
         guard completed == total else { throw ProxyLoaderError.invalidRange }
         for track in tracks {
             let handle = try FileHandle(forUpdating: track.file)
@@ -209,20 +167,55 @@ struct OfflineMediaDownloader {
                 throw ProxyLoaderError.invalidRange
             }
         }
+        meter.update(verified: completed, active: 0)
+        await progress(meter.sample())
+    }
+
+    private func downloadBlocks(_ todo: [Block], tracks: inout [Track],
+                                meter: OfflineTransferMeter, completed: inout Int64) async throws {
+        var window = OfflineDownloadWindow()
+        var next = 0
+        var active = 0
+        try await withThrowingTaskGroup(of: Piece.self) { group in
+            while next < todo.count || active > 0 {
+                try Task.checkCancellation()
+                let maximum = window.limit(budget: MediaNetwork.shared.downloadLimit)
+                while active < maximum && next < todo.count {
+                    let block = todo[next]
+                    let track = tracks[block.track]
+                    group.addTask(priority: .utility) { try await write(block, to: track, meter: meter) }
+                    active += 1
+                    next += 1
+                }
+                meter.update(verified: completed, active: active)
+                guard let piece = try await group.next() else { break }
+                active -= 1
+                let block = piece.block
+                let index = block.track
+                tracks[index].checkpoint.hashes[block.range.lowerBound] = piece.digest
+                try save(tracks[index])
+                await store.publish(tracks[index].checkpoint.resource, range: block.range,
+                                    file: tracks[index].file, digest: piece.digest)
+                completed += Int64(block.range.count)
+                window.completed(retried: piece.retried)
+            }
+        }
     }
 
     private func save(_ track: Track) throws {
         try JSONEncoder().encode(track.checkpoint).write(to: track.manifest, options: .atomic)
     }
 
-    private func write(_ block: Block, to track: Track) async throws -> Piece {
+    private func write(_ block: Block, to track: Track, meter: OfflineTransferMeter) async throws -> Piece {
         var attempt = 0
         let data: Data
         while true {
             try Task.checkCancellation()
             do {
                 data = try await loader.read(track.checkpoint.resource, urls: track.input.urls,
-                                             range: block.range, retain: false, automatic: automatic)
+                                             range: block.range, retain: false, automatic: automatic) {
+                    meter.receive($0)
+                }
                 break
             } catch {
                 try Task.checkCancellation()
