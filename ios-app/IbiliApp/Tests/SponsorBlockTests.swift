@@ -108,11 +108,8 @@ final class SponsorBlockTests: XCTestCase {
         let repository = SponsorBlockRepository(directory: directory) { _, _ in try await gate.fetch() }
         let first = Task { try await repository.refresh(self.key) }
         await gate.waitForRequest()
-        let second = Task { try await repository.refresh(self.key) }
-        await Task.yield()
-        await gate.succeed([segment("a", 1, 2)])
+        let secondResult = try await repository.joinThenRelease(key, gate: gate, result: [segment("a", 1, 2)])
         let firstResult = try await first.value
-        let secondResult = try await second.value
         XCTAssertEqual(firstResult, secondResult)
         let count = await gate.count
         XCTAssertEqual(count, 1)
@@ -520,6 +517,20 @@ final class SponsorBlockTests: XCTestCase {
         await fulfillment(of: [playing], timeout: 5)
         observation.invalidate()
         coordinator.playbackStateChanged(allowed: true)
+    }
+}
+
+private extension SponsorBlockRepository {
+    func joinThenRelease(_ key: SponsorVideoKey, gate: SponsorRequestGate,
+                         result: [SponsorSegment]) async throws -> SponsorSnapshot {
+        // Both calls enter this actor. Release cannot run until refresh has
+        // joined the existing task and suspended on its value.
+        Task { await self.releaseForTest(gate, result: result) }
+        return try await refresh(key)
+    }
+
+    func releaseForTest(_ gate: SponsorRequestGate, result: [SponsorSegment]) async {
+        await gate.succeed(result)
     }
 }
 
