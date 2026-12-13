@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import AVKit
 import MediaPlayer
 #if canImport(UIKit)
 import UIKit
@@ -21,6 +22,8 @@ protocol PlayerSystemMediaSessionOwner: AnyObject {
     var systemMediaPlaybackRate: Float { get }
     var systemMediaDefaultRate: Float { get }
     func handleRemotePlaybackIntent(_ intent: PlayerIntent)
+    func handleRemoteSeek(to seconds: TimeInterval) -> Bool
+    func handleRemoteRate(_ rate: Float) -> Bool
 }
 
 @MainActor
@@ -61,6 +64,7 @@ final class PlayerNowPlayingCoordinator {
     private weak var preferredOwner: any PlayerSystemMediaSessionOwner?
     private weak var activeOwner: any PlayerSystemMediaSessionOwner?
     private var remoteCommandsConfigured = false
+    private static let supportedRates = AVPlaybackSpeed.systemDefaultSpeeds.map(\.rate)
     private var artworkLoadID = UUID()
     private var currentArtworkURL: String?
     private var artworkTask: Task<Void, Never>?
@@ -166,12 +170,22 @@ final class PlayerNowPlayingCoordinator {
         center.playCommand.isEnabled = true
         center.pauseCommand.isEnabled = true
         center.togglePlayPauseCommand.isEnabled = true
-        center.changePlaybackPositionCommand.isEnabled = false
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackRateCommand.supportedPlaybackRates = Self.supportedRates.map { NSNumber(value: $0) }
+        center.changePlaybackRateCommand.isEnabled = true
         center.nextTrackCommand.isEnabled = false
         center.previousTrackCommand.isEnabled = false
         center.skipForwardCommand.isEnabled = false
         center.skipBackwardCommand.isEnabled = false
 
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            return self?.changePosition(to: event.positionTime) ?? .noSuchContent
+        }
+        center.changePlaybackRateCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackRateCommandEvent else { return .commandFailed }
+            return self?.changeRate(to: event.playbackRate) ?? .noSuchContent
+        }
         center.playCommand.addTarget { [weak self] _ in
             self?.handleRemoteIntent(.play) ?? .noSuchContent
         }
@@ -181,6 +195,22 @@ final class PlayerNowPlayingCoordinator {
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             self?.handleToggleRemoteCommand() ?? .noSuchContent
         }
+    }
+
+    // Only the published item owns the system timeline. A newly opened
+    // page can be the preferred owner while the previous item is still in PiP.
+    func changePosition(to seconds: TimeInterval) -> MPRemoteCommandHandlerStatus {
+        guard let owner = activeOwner, owner.shouldExposeSystemMediaSession else { return .noSuchContent }
+        guard seconds.isFinite, seconds >= 0, let duration = owner.nowPlayingMetadata?.duration,
+              duration.isFinite, duration > 0, seconds <= duration,
+              owner.handleRemoteSeek(to: seconds) else { return .commandFailed }
+        return .success
+    }
+
+    func changeRate(to rate: Float) -> MPRemoteCommandHandlerStatus {
+        guard let owner = activeOwner, owner.shouldExposeSystemMediaSession else { return .noSuchContent }
+        guard Self.supportedRates.contains(rate), owner.handleRemoteRate(rate) else { return .commandFailed }
+        return .success
     }
 
     private func handleRemoteIntent(_ intent: PlayerIntent) -> MPRemoteCommandHandlerStatus {

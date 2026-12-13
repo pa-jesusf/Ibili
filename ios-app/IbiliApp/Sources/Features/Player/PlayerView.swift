@@ -81,6 +81,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var heartbeatSession: PlayerHeartbeatSession?
     /// End-of-item observer token driving local completion behavior.
     private var playbackCompletionObserverToken: NSObjectProtocol?
+    private var systemTimelineSubscription: AnyCancellable?
     private var itemStatusObservation: NSKeyValueObservation?
     /// Snapshot of the most recent `load(...)` arguments, used by
     /// `reload()` to recover after the local proxy has been killed by
@@ -216,6 +217,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         metadata["cid"] = String(cid)
         metadata["sessionID"] = sessionID.uuidString
         metadata["timeControlStatus"] = player.map { timeControlStatusDescription($0.timeControlStatus) } ?? "nil"
+        metadata["externalPlayback"] = String(player?.isExternalPlaybackActive == true)
         metadata["playerRate"] = player.map { String($0.rate) } ?? "nil"
         metadata["playerDefaultRate"] = player.map { String($0.defaultRate) } ?? "nil"
         metadata["desiredPlaybackRate"] = String(desiredPlaybackRate)
@@ -614,11 +616,14 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
 
     var nowPlayingMetadata: PlayerNowPlayingMetadata? {
         guard let item = lastLoadedItem else { return nil }
+        // The archive duration may include other parts. System scrubbing
+        // must use the timeline of the actual player item once it is ready.
+        let duration = player?.currentItem?.duration.seconds ?? 0
         return PlayerNowPlayingMetadata(
             title: item.title,
             artist: item.author,
             artworkURL: artwork(for: item),
-            duration: item.durationSec > 0 ? TimeInterval(item.durationSec) : nil
+            duration: duration.isFinite && duration > 0 ? duration : (item.durationSec > 0 ? TimeInterval(item.durationSec) : nil)
         )
     }
 
@@ -727,6 +732,40 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     func refreshSystemMediaSession() {
         guard !isClosing else { return }
         PlayerNowPlayingCoordinator.shared.refresh(for: self)
+    }
+
+    private var canChangeSystemTimeline: Bool {
+        !isClosing && !settlingCompletion && behaviorState.hasPlaybackFocus && isVideoReady
+            && !interactiveVideo.isBlocking && player?.currentItem?.status == .readyToPlay
+    }
+
+    func handleRemoteSeek(to seconds: TimeInterval) -> Bool {
+        guard canChangeSystemTimeline, let player, let item = player.currentItem,
+              seconds.isFinite, seconds >= 0, seconds <= item.duration.seconds else { return false }
+        sponsorBlock.userWillSeek(to: seconds)
+        // Leave playback intent untouched, including a paused seek away from EOF.
+        let target = CMTime(seconds: seconds, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player, weak item] finished in
+            Task { @MainActor in
+                guard finished, let self, !self.isClosing, let player, let item,
+                      self.player === player, player.currentItem === item else { return }
+                if player.currentTime() < item.duration { self.isPlaybackCompleted = false }
+                self.refreshSystemMediaSession()
+            }
+        }
+        return true
+    }
+
+    func handleRemoteRate(_ rate: Float) -> Bool {
+        guard canChangeSystemTimeline, let player, rate.isFinite, rate > 0 else { return false }
+        if isTemporarySpeedBoostActive {
+            // Releasing a held boost should restore the newly selected speed.
+            temporaryPlaybackRateRestore = rate
+        } else {
+            player.setUserPlaybackRate(rate)
+            refreshSystemMediaSession()
+        }
+        return true
     }
 
     func handleRemotePlaybackIntent(_ intent: PlayerIntent) {
@@ -1271,6 +1310,17 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private func observePlaybackCompletion(for player: AVPlayer) {
         clearPlaybackCompletionObserver()
         guard let item = player.currentItem else { return }
+        // Native AVKit can seek while paused or change speed while playing
+        // without a timeControlStatus transition. Publish the final position
+        // after a burst of jumps without a periodic observer or rate writes.
+        let notifications = NotificationCenter.default
+        systemTimelineSubscription = notifications.publisher(for: AVPlayerItem.timeJumpedNotification, object: item)
+            .merge(with: notifications.publisher(for: AVPlayer.rateDidChangeNotification, object: player))
+            .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
+            .sink { [weak self, weak player, weak item] _ in
+                guard let self, let player, let item, self.player === player, player.currentItem === item else { return }
+                self.refreshSystemMediaSession()
+            }
         playbackCompletionObserverToken = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
@@ -1285,6 +1335,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     private func clearPlaybackCompletionObserver() {
+        systemTimelineSubscription = nil
         if let token = playbackCompletionObserverToken {
             NotificationCenter.default.removeObserver(token)
             playbackCompletionObserverToken = nil

@@ -53,6 +53,47 @@ final class PlayerNowPlayingTests: XCTestCase {
         XCTAssertNil(store.nowPlayingInfo)
     }
 
+    func testPositionAndSpeedFollowPublishedOwnerAcrossHandoffs() {
+        let coordinator = PlayerNowPlayingCoordinator(infoStore: NowPlayingTestStore(), registersRemoteCommands: false) { _ in nil }
+        let a = NowPlayingTestOwner(), b = NowPlayingTestOwner()
+        coordinator.activate(a)
+        XCTAssertEqual(coordinator.changePosition(to: 3), .noSuchContent)
+        a.prepare(title: "A", artwork: nil)
+        coordinator.refresh(for: a)
+        coordinator.activate(b)
+        XCTAssertEqual(coordinator.changePosition(to: 37.25), .success)
+        XCTAssertEqual(coordinator.changeRate(to: 2), .success)
+        b.prepare(title: "B", artwork: nil)
+        coordinator.refresh(for: b)
+        XCTAssertEqual(coordinator.changePosition(to: 0), .success)
+        XCTAssertEqual(coordinator.changeRate(to: 1.5), .success)
+        coordinator.unregister(b)
+        XCTAssertEqual(coordinator.changeRate(to: 1), .noSuchContent)
+        XCTAssertEqual(coordinator.changePosition(to: 5), .noSuchContent)
+        XCTAssertEqual(a.positions, [37.25])
+        XCTAssertEqual(a.rates, [2])
+        XCTAssertEqual(b.positions, [0])
+        XCTAssertEqual(b.rates, [1.5])
+    }
+
+    func testSystemTimelineRejectsInvalidEventsAndUnavailableItem() {
+        let owner = NowPlayingTestOwner()
+        let coordinator = PlayerNowPlayingCoordinator(infoStore: NowPlayingTestStore(), registersRemoteCommands: false) { _ in nil }
+        owner.prepare(title: "视频", artwork: nil)
+        coordinator.activate(owner)
+        for value in [Double.nan, .infinity, -1, 101] {
+            XCTAssertEqual(coordinator.changePosition(to: value), .commandFailed)
+        }
+        for value in [Float.nan, .infinity, -1, 0, 42] {
+            XCTAssertEqual(coordinator.changeRate(to: value), .commandFailed)
+        }
+        owner.acceptsCommands = false
+        XCTAssertEqual(coordinator.changeRate(to: 2), .commandFailed)
+        XCTAssertEqual(coordinator.changePosition(to: 5), .commandFailed)
+        XCTAssertTrue(owner.positions.isEmpty)
+        XCTAssertTrue(owner.rates.isEmpty)
+    }
+
     func testPlaybackRefreshesSharePendingArtworkAndRetryAfterFailure() async {
         let store = NowPlayingTestStore(), owner = NowPlayingTestOwner()
         var requests = 0
@@ -120,6 +161,19 @@ private final class NowPlayingTestOwner: PlayerSystemMediaSessionOwner {
     let systemMediaPlaybackRate: Float = 1
     let systemMediaDefaultRate: Float = 1
     func handleRemotePlaybackIntent(_ intent: PlayerIntent) {}
+    var positions = [TimeInterval]()
+    var rates = [Float]()
+    var acceptsCommands = true
+    func handleRemoteSeek(to seconds: TimeInterval) -> Bool {
+        guard acceptsCommands else { return false }
+        positions.append(seconds)
+        return true
+    }
+    func handleRemoteRate(_ rate: Float) -> Bool {
+        guard acceptsCommands else { return false }
+        rates.append(rate)
+        return true
+    }
     func prepare(title: String, artwork: String?) {
         player = AVPlayer()
         nowPlayingMetadata = .init(title: title, artist: "UP 主", artworkURL: artwork, duration: 100)
