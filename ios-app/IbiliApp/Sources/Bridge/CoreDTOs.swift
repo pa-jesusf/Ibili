@@ -388,7 +388,41 @@ public struct PlayUrlVolumeDTO: Codable, Equatable {
     }
 }
 
+struct VideoVariantDTO: Decodable {
+    let quality: Int64
+    let urls: [String]
+    let codec: String
+    let width: Int?
+    let height: Int?
+    let fps: String?
+    let range: String?
+    let head: UInt64?
+}
+
 public struct PlayUrlDTO: Codable {
+    // Transient signed alternatives are never archived into the offline library.
+    private(set) var variants: [VideoVariantDTO] = []
+    private(set) var videoHead: UInt64?
+    private(set) var audioHead: UInt64?
+
+    func selecting(_ qn: Int64) -> PlayUrlDTO? {
+        if quality == qn { return self }
+        guard let other = variants.first(where: { $0.quality == qn }), let first = other.urls.first else { return nil }
+        var selected = PlayUrlDTO(url: first, audioUrl: audioUrl, format: format,
+            streamType: streamType, quality: qn, durationMs: durationMs,
+            backupUrls: Array(other.urls.dropFirst()), audioBackupUrls: audioBackupUrls,
+            acceptQuality: acceptQuality, acceptDescription: acceptDescription,
+            videoCodec: other.codec, audioCodec: audioCodec, videoWidth: other.width, videoHeight: other.height,
+            videoFrameRate: other.fps, videoRange: other.range, debugMessage: debugMessage,
+            audioQuality: audioQuality, audioQualityLabel: audioQualityLabel,
+            acceptAudioQuality: acceptAudioQuality, acceptAudioDescription: acceptAudioDescription,
+            lastPlayTimeMs: lastPlayTimeMs, lastPlayCid: lastPlayCid, volume: volume,
+            subtitles: subtitles, viewPoints: viewPoints, interaction: interaction)
+        selected.videoHead = other.head
+        selected.audioHead = audioHead
+        return selected
+    }
+
     public let interaction: InteractiveVideoInfoDTO?
     public let url: String
     public let audioUrl: String?
@@ -490,7 +524,9 @@ public struct PlayUrlDTO: Codable {
         self.interaction = interaction
     }
     enum CodingKeys: String, CodingKey {
-        case url, format, quality
+        case url, format, quality, variants
+        case videoHead = "video_head"
+        case audioHead = "audio_head"
         case audioUrl = "audio_url"
         case streamType = "stream_type"
         case durationMs = "duration_ms"
@@ -557,6 +593,9 @@ public struct PlayUrlDTO: Codable {
         lastPlayCid = try c.decodeIfPresent(Int64.self, forKey: .lastPlayCid) ?? 0
         subtitles = try c.decodeIfPresent([VideoSubtitleDTO].self, forKey: .subtitles) ?? []
         viewPoints = try c.decodeIfPresent([VideoViewPointDTO].self, forKey: .viewPoints) ?? []
+        variants = try c.decodeIfPresent([VideoVariantDTO].self, forKey: .variants) ?? []
+        videoHead = try c.decodeIfPresent(UInt64.self, forKey: .videoHead)
+        audioHead = try c.decodeIfPresent(UInt64.self, forKey: .audioHead)
         interaction = try c.decodeIfPresent(InteractiveVideoInfoDTO.self, forKey: .interaction)
     }
 

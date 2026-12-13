@@ -21,9 +21,12 @@ import Darwin
 final class LocalHLSProxy: @unchecked Sendable {
     static let shared = LocalHLSProxy()
     private static let maxDiagnosticsExports = 5
-    private static let startupCacheLimitBytes = 24 * 1024 * 1024
 
     struct Source {
+        let startSeconds: Double
+        let automatic: Bool
+        let videoValidator: String?
+        let audioValidator: String?
         let videoCandidates: [URL]
         let audioCandidates: [URL]
         let videoProbe: ISOBMFF.Probe
@@ -60,17 +63,6 @@ final class LocalHLSProxy: @unchecked Sendable {
         }
     }
 
-    private enum TrackLabel: String {
-        case video
-        case audio
-    }
-
-    private struct StartupCacheKey: Hashable {
-        let track: TrackLabel
-        let lower: UInt64
-        let upper: UInt64
-    }
-
     private struct PlaybackHostCandidate {
         let interfaceName: String
         let address: String
@@ -83,11 +75,51 @@ final class LocalHLSProxy: @unchecked Sendable {
         let externalReachable: Bool
     }
 
-    private final class InflightFetch {
-        let task: Task<ProxyURLLoader.RangeResponse, Error>
+    /// Preheat only the target fragment. AVPlayer controls the forward window.
+    /// The next actual segment request supersedes stale speculative work.
+    private final class Track: @unchecked Sendable {
+        let urls: [URL]
+        let resource: MediaResource
+        let automatic: Bool
+        let initial: Range<Int64>?
+        let warm = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
-        init(task: Task<ProxyURLLoader.RangeResponse, Error>) {
-            self.task = task
+        init(urls: [URL], bytes: Int64?, head: Data?, validator: String?,
+             plan: HLSPlaylistBuilder.MediaPlan, scale: UInt32, source: Source) {
+            self.urls = urls
+            self.automatic = source.automatic
+            resource = MediaResource(url: urls[0], size: bytes ?? 0, validator: validator, head: head ?? Data())
+            var remaining = source.startSeconds * Double(scale)
+            let entry = plan.entries.first { entry in
+                remaining -= Double(entry.durationTicks)
+                return remaining < 0
+            }
+            initial = entry.map { Int64($0.offset)..<Int64($0.offset + $0.length) }
+        }
+
+        func start(head: Data?) {
+            guard !urls[0].isFileURL else { return }
+            warm.withLock { task in
+                task = Task { [weak self] in
+                    guard let self else { return }
+                    if let head { await MediaByteStore.shared.seed(resource, data: head) }
+                    guard let initial, !Task.isCancelled, MediaNetwork.shared.mode != .constrained else { return }
+                    let bound: Int64 = MediaNetwork.shared.mode == .wifi ? 1_048_576 : 262_144
+                    _ = try? await read(initial.lowerBound..<min(initial.upperBound, initial.lowerBound + bound))
+                }
+            }
+        }
+
+        func cancelWarmup() {
+            warm.withLock { $0?.cancel(); $0 = nil }
+        }
+
+        func read(_ range: Range<Int64>) async throws -> Data {
+            if urls[0].isFileURL {
+                return try await ProxyURLLoader.shared.fetch(url: urls[0],
+                    range: UInt64(range.lowerBound)...UInt64(range.upperBound - 1)).data
+            }
+            return try await ProxyURLLoader.shared.read(resource, urls: urls, range: range, retain: true, automatic: automatic)
         }
     }
 
@@ -101,9 +133,33 @@ final class LocalHLSProxy: @unchecked Sendable {
         let audioOutputEntries: Int
         let videoTotalBytes: Int64?
         let audioTotalBytes: Int64?
-        private let videoStartupRanges: Set<StartupCacheKey>
-        private let audioStartupRanges: Set<StartupCacheKey>
-        private let cacheLock = OSAllocatedUnfairLock<StartupCacheState>(initialState: StartupCacheState())
+        let video: Track
+        let audio: Track?
+        private struct Requests {
+            var closed = false
+            var active: [UUID: Task<Void, Never>] = [:]
+        }
+        private let requests = OSAllocatedUnfairLock(initialState: Requests())
+
+        func attach(_ id: UUID, task: Task<Void, Never>) {
+            requests.withLock { state in
+                if state.closed { task.cancel() } else { state.active[id] = task }
+            }
+        }
+
+        func detach(_ id: UUID) {
+            requests.withLock { $0.active[id] = nil }
+        }
+
+        func close() {
+            video.cancelWarmup()
+            audio?.cancelWarmup()
+            requests.withLock { state in
+                state.closed = true
+                state.active.values.forEach { $0.cancel() }
+                state.active.removeAll()
+            }
+        }
 
         init(source: Source) {
             self.source = source
@@ -129,11 +185,9 @@ final class LocalHLSProxy: @unchecked Sendable {
                 probe: source.videoProbe,
                 targetDurationOverride: sharedMediaTargetDuration
             )
-            self.videoStartupRanges = Self.startupRanges(
-                track: .video,
-                probe: source.videoProbe,
-                entries: videoPlan.entries
-            )
+            self.video = Track(urls: source.videoCandidates, bytes: source.videoTotalBytes,
+                head: source.videoHeadCache, validator: source.videoValidator, plan: videoPlan,
+                scale: source.videoProbe.index.timescale, source: source)
             self.videoPlaylist = HLSPlaylistBuilder.makeMedia(
                 probe: source.videoProbe,
                 segmentPath: "v.seg",
@@ -145,11 +199,9 @@ final class LocalHLSProxy: @unchecked Sendable {
                     probe: audioProbe,
                     targetDurationOverride: sharedMediaTargetDuration
                 )
-                self.audioStartupRanges = Self.startupRanges(
-                    track: .audio,
-                    probe: audioProbe,
-                    entries: audioPlan.entries
-                )
+                self.audio = Track(urls: source.audioCandidates, bytes: source.audioTotalBytes,
+                    head: source.audioHeadCache, validator: source.audioValidator, plan: audioPlan,
+                    scale: audioProbe.index.timescale, source: source)
                 self.audioPlaylist = HLSPlaylistBuilder.makeMedia(
                     probe: audioProbe,
                     segmentPath: "a.seg",
@@ -157,163 +209,10 @@ final class LocalHLSProxy: @unchecked Sendable {
                 )
                 self.audioOutputEntries = audioPlan.entries.count
             } else {
-                self.audioStartupRanges = []
+                self.audio = nil
                 self.audioPlaylist = nil
                 self.audioOutputEntries = 0
             }
-        }
-
-        func cached(track: TrackLabel, range: ClosedRange<UInt64>) -> Data? {
-            let key = StartupCacheKey(track: track, lower: range.lowerBound, upper: range.upperBound)
-            return cacheLock.withLock { $0.cache[key] }
-        }
-
-        func seedHeadCache(track: TrackLabel, data: Data?) {
-            guard let data, !data.isEmpty else { return }
-            let key = StartupCacheKey(track: track, lower: 0, upper: UInt64(data.count - 1))
-            cacheLock.withLock { state in
-                state.insert(data, for: key, limit: LocalHLSProxy.startupCacheLimitBytes)
-            }
-        }
-
-        func cachedSliceFromHead(track: TrackLabel, range: ClosedRange<UInt64>) -> Data? {
-            cacheLock.withLock { state -> Data? in
-                for (key, data) in state.cache where key.track == track && key.lower <= range.lowerBound && key.upper >= range.upperBound {
-                    let start = Int(range.lowerBound - key.lower)
-                    let endExclusive = Int(range.upperBound - key.lower + 1)
-                    guard start >= 0, endExclusive <= data.count, start < endExclusive else { continue }
-                    return data.subdata(in: start..<endExclusive)
-                }
-                return nil
-            }
-        }
-
-        func fetchCachedOrInflight(track: TrackLabel,
-                                   range: ClosedRange<UInt64>,
-                                   candidates: [URL],
-                                   label: String) async throws -> ProxyURLLoader.RangeResponse {
-            let key = StartupCacheKey(track: track, lower: range.lowerBound, upper: range.upperBound)
-            if let data = cached(track: track, range: range) ?? cachedSliceFromHead(track: track, range: range) {
-                AppLog.debug("player", "HLS 代理启动缓存命中", metadata: [
-                    "label": label,
-                    "range": "\(range.lowerBound)-\(range.upperBound)",
-                    "bytes": String(data.count),
-                ])
-                return ProxyURLLoader.RangeResponse(data: data, totalBytes: nil, statusCode: 206)
-            }
-
-            let inflight = cacheLock.withLock { state -> InflightFetch in
-                if let existing = state.inflight[key] {
-                    return existing
-                }
-                let task = Task {
-                    try await Self.fetchWithFailover(candidates: candidates, range: range, label: label)
-                }
-                let fetch = InflightFetch(task: task)
-                state.inflight[key] = fetch
-                return fetch
-            }
-
-            do {
-                let response = try await inflight.task.value
-                cacheLock.withLock { state in
-                    state.inflight[key] = nil
-                    if shouldRetainStartupRange(track: track, range: range),
-                       response.data.count <= LocalHLSProxy.startupCacheLimitBytes {
-                        state.insert(response.data, for: key, limit: LocalHLSProxy.startupCacheLimitBytes)
-                    }
-                }
-                return response
-            } catch {
-                cacheLock.withLock { $0.inflight[key] = nil }
-                throw error
-            }
-        }
-
-        func prewarmStartupSegments() {
-            seedHeadCache(track: .video, data: source.videoHeadCache)
-            seedHeadCache(track: .audio, data: source.audioHeadCache)
-            prewarm(track: .video,
-                    probe: source.videoProbe,
-                    candidates: source.videoCandidates,
-                    label: "video")
-            if let audioProbe = source.audioProbe, !source.audioCandidates.isEmpty {
-                prewarm(track: .audio,
-                        probe: audioProbe,
-                        candidates: source.audioCandidates,
-                        label: "audio")
-            }
-        }
-
-        private func prewarm(track: TrackLabel,
-                             probe: ISOBMFF.Probe,
-                             candidates: [URL],
-                             label: String) {
-            var ranges = [probe.initSegment.range]
-            if let first = HLSPlaylistBuilder.makeMediaPlan(
-                probe: probe,
-                targetDurationOverride: sharedMediaTargetDuration
-            ).entries.first?.range {
-                ranges.append(first)
-            }
-            for range in ranges {
-                Task.detached(priority: .utility) { [weak self] in
-                    guard let self else { return }
-                    do {
-                        _ = try await self.fetchCachedOrInflight(
-                        track: track,
-                        range: range,
-                        candidates: candidates,
-                        label: label
-                    )
-                        AppLog.debug("player", "HLS 代理启动段预热完成", metadata: [
-                            "label": label,
-                            "range": "\(range.lowerBound)-\(range.upperBound)",
-                        ])
-                    } catch {
-                        AppLog.warning("player", "HLS 代理启动段预热失败", metadata: [
-                            "label": label,
-                            "range": "\(range.lowerBound)-\(range.upperBound)",
-                            "error": ProxyURLLoader.debugSummary(of: error),
-                        ])
-                    }
-                }
-            }
-        }
-
-        private func shouldRetainStartupRange(track: TrackLabel, range: ClosedRange<UInt64>) -> Bool {
-            let key = StartupCacheKey(track: track, lower: range.lowerBound, upper: range.upperBound)
-            switch track {
-            case .video: return videoStartupRanges.contains(key)
-            case .audio: return audioStartupRanges.contains(key)
-            }
-        }
-
-        func totalBytes(for track: TrackLabel) -> Int64? {
-            switch track {
-            case .video: return videoTotalBytes
-            case .audio: return audioTotalBytes
-            }
-        }
-
-        private static func fetchWithFailover(candidates: [URL],
-                                              range: ClosedRange<UInt64>,
-                                              label: String) async throws -> ProxyURLLoader.RangeResponse {
-            var lastError: Error?
-            for url in candidates {
-                do {
-                    return try await ProxyURLLoader.shared.fetch(url: url, range: range)
-                } catch {
-                    lastError = error
-                    AppLog.warning("player", "HLS 代理 segment 失败重试", metadata: [
-                        "label": label,
-                        "host": ProxyURLLoader.displayHost(url),
-                        "range": "\(range.lowerBound)-\(range.upperBound)",
-                        "error": ProxyURLLoader.debugSummary(of: error),
-                    ])
-                }
-            }
-            throw lastError ?? ProxyLoaderError.allCandidatesFailed
         }
 
         private static func sharedTargetDuration(videoProbe: ISOBMFF.Probe, audioProbe: ISOBMFF.Probe?) -> Int {
@@ -322,45 +221,6 @@ final class LocalHLSProxy: @unchecked Sendable {
             return max(1, videoTarget, audioTarget)
         }
 
-        private static func startupRanges(track: TrackLabel,
-                                          probe: ISOBMFF.Probe,
-                                          entries: [ISOBMFF.SegmentIndexEntry]) -> Set<StartupCacheKey> {
-            var keys: Set<StartupCacheKey> = [
-                StartupCacheKey(track: track,
-                                lower: probe.initSegment.range.lowerBound,
-                                upper: probe.initSegment.range.upperBound)
-            ]
-            if let first = entries.first {
-                keys.insert(StartupCacheKey(track: track,
-                                           lower: first.range.lowerBound,
-                                           upper: first.range.upperBound))
-            }
-            return keys
-        }
-    }
-
-    private struct StartupCacheState {
-        var cache: [StartupCacheKey: Data] = [:]
-        var order: [StartupCacheKey] = []
-        var totalBytes: Int = 0
-        var inflight: [StartupCacheKey: InflightFetch] = [:]
-
-        mutating func insert(_ data: Data, for key: StartupCacheKey, limit: Int) {
-            if let old = cache[key] {
-                totalBytes -= old.count
-                order.removeAll { $0 == key }
-            }
-            guard data.count <= limit else { return }
-            cache[key] = data
-            order.append(key)
-            totalBytes += data.count
-            while totalBytes > limit, let oldest = order.first {
-                order.removeFirst()
-                if let removed = cache.removeValue(forKey: oldest) {
-                    totalBytes -= removed.count
-                }
-            }
-        }
     }
 
     private let queue = DispatchQueue(label: "ibili.hls.proxy", qos: .userInitiated)
@@ -405,7 +265,8 @@ final class LocalHLSProxy: @unchecked Sendable {
             return readyPort
         }
         let playbackHost = Self.playbackHost(for: source)
-        runtime.prewarmStartupSegments()
+        runtime.video.start(head: source.videoHeadCache)
+        runtime.audio?.start(head: source.audioHeadCache)
         AppLog.info("player", "HLS 代理 source 已注册", metadata: [
             "token": token,
             "host": playbackHost.address,
@@ -428,12 +289,16 @@ final class LocalHLSProxy: @unchecked Sendable {
     /// Drop a token. Callers should call this when they're done with a
     /// particular stream (player teardown, quality switch).
     func unregister(token: String) {
-        state.withLock { _ = $0.sources.removeValue(forKey: token) }
+        state.withLock { $0.sources.removeValue(forKey: token) }?.close()
     }
 
     /// Drop everything. Used by the engine on full teardown.
     func unregisterAll() {
-        state.withLock { $0.sources.removeAll() }
+        let sources = state.withLock { state in
+            defer { state.sources.removeAll() }
+            return state.sources
+        }
+        sources.values.forEach { $0.close() }
     }
 
     private func lookupSource(token: String) -> RuntimeSource? {
@@ -897,24 +762,23 @@ final class LocalHLSProxy: @unchecked Sendable {
             } else {
                 respondError(conn: conn, status: 404, body: "No audio track")
             }
-        case "v.seg":
-            await serveSegment(source: source,
-                               track: .video,
-                               candidates: source.source.videoCandidates,
-                               request: request,
-                               conn: conn,
-                               label: "video")
-        case "a.seg":
-            if !source.source.audioCandidates.isEmpty {
-                await serveSegment(source: source,
-                                   track: .audio,
-                                   candidates: source.source.audioCandidates,
-                                   request: request,
-                                   conn: conn,
-                                   label: "audio")
-            } else {
+        case "v.seg", "a.seg":
+            guard let track = resource == "v.seg" ? source.video : source.audio else {
                 respondError(conn: conn, status: 404, body: "No audio track")
+                return
             }
+            let id = UUID()
+            let transfer = Task { await serveSegment(track, request: request, conn: conn) }
+            source.attach(id, task: transfer)
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .failed, .cancelled: transfer.cancel()
+                default: break
+                }
+            }
+            await transfer.value
+            source.detach(id)
+            conn.stateUpdateHandler = nil
         default:
             respondError(conn: conn, status: 404, body: "Not Found")
         }
@@ -932,45 +796,54 @@ final class LocalHLSProxy: @unchecked Sendable {
 
     // MARK: - Segment route (with CDN failover)
 
-    private func serveSegment(source: RuntimeSource,
-                              track: TrackLabel,
-                              candidates: [URL],
-                              request: HTTPRequestHead,
-                              conn: NWConnection,
-                              label: String) async {
-        guard let range = request.range else {
-            AppLog.warning("player", "HLS 代理 segment 请求缺少 range", metadata: [
-                "path": request.path,
-                "label": label,
-                "method": request.method,
-            ])
+    private func serveSegment(_ track: Track, request: HTTPRequestHead, conn: NWConnection) async {
+        guard let range = request.range, range.upperBound < UInt64(track.resource.size) else {
             respondError(conn: conn, status: 416, body: "Range required")
             return
         }
+        let lower = Int64(range.lowerBound)
+        let end = Int64(range.upperBound) + 1
+        if let initial = track.initial, lower >= initial.upperBound { track.cancelWarmup() }
+        if !track.urls[0].isFileURL { MediaNetwork.shared.playbackDemand() }
+        let partial = request.rangeWasProvidedByHeader
+        var header = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
+        header += "Content-Type: video/mp4\r\nContent-Length: \(end - lower)\r\nAccept-Ranges: bytes\r\n"
+        if partial { header += "Content-Range: bytes \(lower)-\(end - 1)/\(track.resource.size)\r\n" }
+        header += "Connection: close\r\n\r\n"
+        var sentHeader = false
         do {
-            let resp = try await source.fetchCachedOrInflight(
-                track: track,
-                range: range,
-                candidates: candidates,
-                label: label
-            )
-            let status = request.rangeWasProvidedByHeader ? 206 : 200
-            var headers = ["Accept-Ranges": "bytes"]
-            if request.rangeWasProvidedByHeader {
-                headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(resp.totalBytes.map(String.init) ?? source.totalBytes(for: track).map(String.init) ?? "*")"
+            // Pipeline two bounded chunks in order. Await socket backpressure
+            // before reading further, so a scrub does not fetch an entire GOP.
+            let step: Int64 = 1_048_576
+            var cursor = lower
+            var data = try await track.read(cursor..<min(cursor + step, end))
+            while cursor < end {
+                try Task.checkCancellation()
+                cursor += Int64(data.count)
+                let next = cursor..<min(end, cursor + step)
+                async let more = next.isEmpty ? Data() : try track.read(next)
+                if !sentHeader {
+                    sentHeader = true
+                    try await send(Data(header.utf8), to: conn)
+                }
+                try await send(data, to: conn)
+                data = try await more
             }
-            respondBinary(conn: conn,
-                          status: status,
-                          body: resp.data,
-                          contentType: "video/mp4",
-                          extraHeaders: headers)
+            conn.cancel()
         } catch {
-            let detail = ProxyURLLoader.debugSummary(of: error)
-            respondError(conn: conn, status: 502, body: "Upstream failed: \(detail)")
+            if sentHeader || Task.isCancelled { conn.cancel() }
+            else { respondError(conn: conn, status: 502, body: "Media transfer failed") }
         }
     }
 
-    // MARK: - Response writers
+    private func send(_ data: Data, to conn: NWConnection) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            conn.send(content: data, completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            })
+        }
+    }
 
     private func respondText(conn: NWConnection, body: String, contentType: String) {
         respondBinary(conn: conn,

@@ -182,7 +182,23 @@ pub struct PlayUrlVolume {
 }
 
 #[derive(Debug, Serialize, Clone)]
+pub struct VideoVariant {
+    pub quality: i64,
+    pub urls: Vec<String>,
+    pub codec: String,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub fps: Option<String>,
+    pub range: Option<String>,
+    pub head: Option<u64>,
+}
+
+#[derive(Debug, Serialize, Clone)]
 pub struct PlayUrl {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<VideoVariant>,
+    pub video_head: Option<u64>,
+    pub audio_head: Option<u64>,
     pub url: String,
     pub audio_url: Option<String>,
     pub format: String,

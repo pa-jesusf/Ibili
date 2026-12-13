@@ -4,7 +4,7 @@ import Foundation
 /// Default playback engine.
 ///
 /// 1. Take the picked video (and optional audio) URL out of `PlayUrlDTO`.
-/// 2. Race a small Range probe (1 MiB) across the candidate CDNs to (a)
+/// 2. Use DASH index hints and bounded CDN probes to (a)
 ///    pick the fastest host and (b) collect ftyp + moov + sidx, which we
 ///    parse via ``ISOBMFF/probe(_:)``.
 /// 3. Register the parsed `Source` with ``LocalHLSProxy`` and hand a
@@ -16,20 +16,11 @@ import Foundation
 final class HLSProxyEngine: PlaybackEngine {
     static let shared = HLSProxyEngine()
 
-    /// Fast-path probe: covers ~99 % of B 站 streams. The `ftyp + moov +
-    /// sidx` prefix is typically well under 200 KiB even at 4K, so a 256
-    /// KiB head fetch is enough to build the HLS playlist while keeping
-    /// startup snappy.
-    private static let fastProbeRange: ClosedRange<UInt64> = 0...(262_143)
-    /// Fallback probe used only when the fast path can't see the full
-    /// `moov + sidx`. 1 MiB matches what we shipped originally and is
-    /// comfortably enough for any real-world B 站 dash file.
-    private static let slowProbeRange: ClosedRange<UInt64> = 0...(1_048_575)
     private var liveTokens: Set<String> = []
 
     private init() {}
 
-    func makeItem(for source: PlayUrlDTO) async throws -> EnginePreparation {
+    func makeItem(for source: PlayUrlDTO, startSeconds: Double, automatic: Bool) async throws -> EnginePreparation {
         let totalStart = CFAbsoluteTimeGetCurrent()
         let videoURLs = Self.validURLs(primary: source.url, backups: source.backupUrls)
         guard !videoURLs.isEmpty else {
@@ -42,10 +33,11 @@ final class HLSProxyEngine: PlaybackEngine {
             audioURLs = []
         }
 
-        async let videoOutcome = Self.probeAndParse(label: "video", urls: videoURLs)
+        if !videoURLs[0].isFileURL { MediaNetwork.shared.playbackDemand() }
+        async let videoOutcome = Self.probeAndParse(label: "video", urls: videoURLs, hint: source.videoHead, automatic: automatic)
         async let audioOutcome: ProbeOutcome? = audioURLs.isEmpty
             ? nil
-            : Self.probeAndParse(label: "audio", urls: audioURLs)
+            : Self.probeAndParse(label: "audio", urls: audioURLs, hint: source.audioHead, automatic: automatic)
         let video = try await videoOutcome
         let audio = try await audioOutcome
 
@@ -55,6 +47,10 @@ final class HLSProxyEngine: PlaybackEngine {
 
         let token = UUID().uuidString
         let registered = LocalHLSProxy.Source(
+            startSeconds: startSeconds,
+            automatic: automatic,
+            videoValidator: video.race.validator,
+            audioValidator: audio?.race.validator,
             videoCandidates: videoOrdered,
             audioCandidates: audioOrdered,
             videoProbe: video.probe,
@@ -76,6 +72,9 @@ final class HLSProxyEngine: PlaybackEngine {
 
         let asset = AVURLAsset(url: masterURL, options: nil)
         let item = AVPlayerItem(asset: asset)
+        if !videoURLs[0].isFileURL {
+            item.preferredForwardBufferDuration = MediaNetwork.shared.mode.forwardSeconds
+        }
         item.audioTimePitchAlgorithm = .spectral
 
         let totalMs = Int((CFAbsoluteTimeGetCurrent() - totalStart) * 1000)
@@ -139,58 +138,32 @@ final class HLSProxyEngine: PlaybackEngine {
         let probe: ISOBMFF.Probe
     }
 
-    private static func probeAndParse(label: String, urls: [URL]) async throws -> ProbeOutcome {
-        // Tier 1: race the fast probe across all candidate CDNs.
-        let race = try await ProxyURLLoader.shared.raceProbe(urls: urls, range: fastProbeRange)
-        AppLog.info("player", "HLS 代理探针完成", metadata: [
-            "label": label,
-            "host": ProxyURLLoader.displayHost(race.winnerURL),
-            "elapsedMs": String(race.winnerElapsedMs),
-            "raceMs": String(race.raceMs),
-            "candidates": String(urls.count),
-            "bytes": String(race.data.count),
-            "tier": "fast",
-        ])
-        do {
-            let probe = try ISOBMFF.probe(race.data)
-            return ProbeOutcome(race: race, probe: probe)
-        } catch ISOBMFF.ProbeError.missingSidx, ISOBMFF.ProbeError.missingMoov {
-            // Tier 2: rare large-moov stream. Refetch a wider window from
-            // the proven-good winner — no need to race again.
-            AppLog.info("player", "HLS 代理探针扩展", metadata: [
-                "label": label,
-                "host": ProxyURLLoader.displayHost(race.winnerURL),
-                "fastBytes": String(race.data.count),
-            ])
-            let extended = try await ProxyURLLoader.shared.fetch(url: race.winnerURL, range: slowProbeRange)
+    private nonisolated static func probeAndParse(label: String, urls: [URL], hint: UInt64?,
+                                                  automatic: Bool) async throws -> ProbeOutcome {
+        let limit = UInt64(1_048_576)
+        let length = min(limit, max(4096, hint ?? 65_536))
+        var race = try await ProxyURLLoader.shared.raceProbe(urls: urls, range: 0...(length - 1), automatic: automatic)
+        while true {
             do {
-                let probe = try ISOBMFF.probe(extended.data)
-                let widerRace = ProbeRaceOutcome(
-                    winnerURL: race.winnerURL,
-                    winnerElapsedMs: race.winnerElapsedMs,
-                    raceMs: race.raceMs,
-                    data: extended.data,
-                    totalBytes: extended.totalBytes,
-                    attempts: race.attempts
-                )
-                return ProbeOutcome(race: widerRace, probe: probe)
-            } catch {
-                AppLog.error("player", "HLS 代理 fMP4 解析失败", error: error, metadata: [
-                    "label": label,
-                    "host": ProxyURLLoader.displayHost(race.winnerURL),
-                    "bytes": String(extended.data.count),
-                    "tier": "slow",
+                let probe = try ISOBMFF.probe(race.data)
+                guard let total = race.totalBytes, let last = probe.index.entries.last,
+                      last.range.upperBound < UInt64(total) else { throw ProxyLoaderError.invalidRange }
+                AppLog.info("player", "媒体索引就绪", metadata: [
+                    "track": label, "bytes": String(race.data.count), "raceMs": String(race.raceMs)
                 ])
-                throw HLSProxyEngineError.probeFailed(label: label, underlying: error)
+                return ProbeOutcome(race: race, probe: probe)
+            } catch let error as ISOBMFF.ProbeError {
+                let count = UInt64(race.data.count)
+                let end = min(limit, UInt64(race.totalBytes ?? 0), max(262_144, count * 4))
+                guard [.missingSidx, .missingMoov, .truncated].contains(error), count < end else {
+                    throw HLSProxyEngineError.probeFailed(label: label, underlying: error)
+                }
+                let tail = try await ProxyURLLoader.shared.fetch(url: race.winnerURL, range: count...(end - 1))
+                guard tail.totalBytes == race.totalBytes, tail.validator == race.validator else {
+                    throw ProxyLoaderError.invalidRange
+                }
+                race.data.append(tail.data)
             }
-        } catch {
-            AppLog.error("player", "HLS 代理 fMP4 解析失败", error: error, metadata: [
-                "label": label,
-                "host": ProxyURLLoader.displayHost(race.winnerURL),
-                "bytes": String(race.data.count),
-                "tier": "fast",
-            ])
-            throw HLSProxyEngineError.probeFailed(label: label, underlying: error)
         }
     }
 

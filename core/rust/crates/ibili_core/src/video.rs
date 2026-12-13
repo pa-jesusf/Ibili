@@ -349,6 +349,7 @@ struct DolbyAudio {
 
 #[derive(Clone)]
 struct DashVideo {
+    head: Option<u64>,
     id: i64,
     base_url: String,
     backup_url: Vec<String>,
@@ -361,6 +362,7 @@ struct DashVideo {
 
 #[derive(Clone)]
 struct DashAudio {
+    head: Option<u64>,
     id: i64,
     base_url: String,
     backup_url: Vec<String>,
@@ -370,6 +372,10 @@ struct DashAudio {
 
 #[derive(Default, Deserialize)]
 struct DashVideoWire {
+    #[serde(default)]
+    segment_base: serde_json::Value,
+    #[serde(default, rename = "SegmentBase")]
+    segment_base_camel: serde_json::Value,
     #[serde(default)]
     id: i64,
     #[serde(default)]
@@ -398,6 +404,10 @@ struct DashVideoWire {
 
 #[derive(Default, Deserialize)]
 struct DashAudioWire {
+    #[serde(default)]
+    segment_base: serde_json::Value,
+    #[serde(default, rename = "SegmentBase")]
+    segment_base_camel: serde_json::Value,
     #[serde(default)]
     id: i64,
     #[serde(default)]
@@ -571,9 +581,20 @@ fn merge_player_info(play: &mut PlayUrl, info: PlayerInfoWire) {
     }
 }
 
+fn index_end(base: &serde_json::Value) -> Option<u64> {
+    let raw = base
+        .get("index_range")
+        .or_else(|| base.get("indexRange"))?
+        .as_str()?;
+    let (start, end) = raw.split_once('-')?;
+    let end = end.parse::<u64>().ok()?;
+    (start.parse::<u64>().ok()? <= end && end < 1_048_576).then_some(end + 1)
+}
+
 impl From<DashVideoWire> for DashVideo {
     fn from(wire: DashVideoWire) -> Self {
         Self {
+            head: index_end(&wire.segment_base).or_else(|| index_end(&wire.segment_base_camel)),
             id: wire.id,
             base_url: prefer_non_empty(wire.base_url, wire.base_url_camel),
             backup_url: prefer_non_empty_vec(wire.backup_url, wire.backup_url_camel),
@@ -589,6 +610,7 @@ impl From<DashVideoWire> for DashVideo {
 impl From<DashAudioWire> for DashAudio {
     fn from(wire: DashAudioWire) -> Self {
         Self {
+            head: index_end(&wire.segment_base).or_else(|| index_end(&wire.segment_base_camel)),
             id: wire.id,
             base_url: prefer_non_empty(wire.base_url, wire.base_url_camel),
             backup_url: prefer_non_empty_vec(wire.backup_url, wire.backup_url_camel),
@@ -1038,17 +1060,19 @@ impl Core {
             "avid"
         };
         append_playurl_dm_params(&mut params);
-        let response: PlayUrlRoot = self
-            .http
-            .get_signed_web(URL_PLAYURL_WEB, params, &wbi_key)?;
+        let (response, info) = std::thread::scope(|scope| {
+            let info = scope.spawn(|| self.fetch_player_info(aid, bvid, cid, 0, 0, &wbi_key));
+            let response = self.http.get_signed_web(URL_PLAYURL_WEB, params, &wbi_key);
+            (response, info.join().ok().and_then(Result::ok))
+        });
         let mut play = build_playurl_from_web_response(
-            response,
+            response?,
             qn,
             audio_qn,
             cdn_selection,
             codec_preference,
         )?;
-        if let Ok(info) = self.fetch_player_info(aid, bvid, cid, 0, 0, &wbi_key) {
+        if let Some(info) = info {
             merge_player_info(&mut play, info);
         }
         append_playurl_debug_message(&mut play, &activation, &identity, lookup);
@@ -1103,9 +1127,14 @@ impl Core {
             ]
             .map(|(k, v)| (k.into(), v.into())),
         );
-        let response =
-            self.http
-                .get_signed_web::<OgvPlayView>(URL_PLAYVIEW_OGV, ogv_params, &wbi_key);
+        let (response, player_info) = std::thread::scope(|scope| {
+            let info =
+                scope.spawn(|| self.fetch_player_info(aid, "", cid, season_id, ep_id, &wbi_key));
+            let response =
+                self.http
+                    .get_signed_web::<OgvPlayView>(URL_PLAYVIEW_OGV, ogv_params, &wbi_key);
+            (response, info.join().ok().and_then(Result::ok))
+        });
         let stream = match response {
             Ok(data) => data.into_stream()?,
             // Keep older deployments working when the new endpoint cannot be read.
@@ -1124,7 +1153,7 @@ impl Core {
         };
         let mut play =
             build_playurl_from_web_response(info, qn, audio_qn, cdn_selection, codec_preference)?;
-        if let Ok(info) = self.fetch_player_info(aid, "", cid, season_id, ep_id, &wbi_key) {
+        if let Some(info) = player_info {
             merge_player_info(&mut play, info);
         }
         append_playurl_debug_message(&mut play, &activation, &identity, "pgc");
@@ -1219,6 +1248,9 @@ impl Core {
         let url = ranked.first().cloned().unwrap_or(first.url);
         let backup_urls = ranked.into_iter().skip(1).collect::<Vec<_>>();
         Ok(PlayUrl {
+            variants: vec![],
+            video_head: None,
+            audio_head: None,
             url,
             audio_url: None,
             format: r.format,
@@ -1291,6 +1323,9 @@ impl Core {
         let url = ranked.first().cloned().unwrap_or(first.url);
         let backup_urls = ranked.into_iter().skip(1).collect::<Vec<_>>();
         Ok(PlayUrl {
+            variants: vec![],
+            video_head: None,
+            audio_head: None,
             url,
             audio_url: None,
             format: r.format,
@@ -1565,10 +1600,38 @@ fn build_playurl_from_web_response(
     if let Some(dash) = response.dash {
         let target_qn = pick_target_quality(requested_qn, &accept_quality, &dash.video);
         if let Some(video) = pick_video_stream(&dash.video, target_qn, codec_preference) {
+            let variants = collect_dash_qualities(&dash.video)
+                .into_iter()
+                .filter(|&id| id != video.id)
+                .filter_map(|id| {
+                    let v = pick_video_stream(&dash.video, id, codec_preference)?;
+                    if v.id != id {
+                        return None;
+                    }
+                    let urls = rank_urls_for_selection(
+                        &collect_candidates(&v.base_url, &v.backup_url),
+                        cdn_selection,
+                    );
+                    if urls.is_empty() {
+                        return None;
+                    }
+                    Some(crate::dto::VideoVariant {
+                        quality: id,
+                        urls,
+                        width: positive_i64(v.width),
+                        height: positive_i64(v.height),
+                        fps: normalize_frame_rate(&v.frame_rate),
+                        range: playurl_video_range_hint(id, &v.codecs),
+                        codec: v.codecs,
+                        head: v.head,
+                    })
+                })
+                .collect();
             let all_audio = dash.all_audio();
             let (accept_audio_quality, accept_audio_description) =
                 collect_audio_qualities(&all_audio);
             let audio = pick_audio_stream_by_quality(&all_audio, audio_qn);
+            let audio_head = audio.as_ref().and_then(|a| a.head);
             let video_candidates = collect_candidates(&video.base_url, &video.backup_url);
             let video_ranked = rank_urls_for_selection(&video_candidates, cdn_selection);
             if let Some(video_url) = video_ranked.first().cloned() {
@@ -1589,6 +1652,9 @@ fn build_playurl_from_web_response(
                     None => (None, Vec::new(), String::new(), 0),
                 };
                 return Ok(PlayUrl {
+                    variants,
+                    video_head: video.head,
+                    audio_head,
                     url: video_url,
                     audio_url,
                     format: response.format,
@@ -1633,6 +1699,9 @@ fn build_playurl_from_web_response(
     let url = ranked.first().cloned().unwrap_or(first.url);
     let backup_urls = ranked.into_iter().skip(1).collect::<Vec<_>>();
     Ok(PlayUrl {
+        variants: vec![],
+        video_head: None,
+        audio_head: None,
         url,
         audio_url: None,
         format: response.format,
@@ -2392,6 +2461,23 @@ mod tests {
                 height: 1920,
             })
         );
+    }
+
+    #[test]
+    fn dash_carries_alternative_quality_and_both_index_formats() {
+        let wire: PlayUrlRoot = serde_json::from_str(r#"{
+            "quality":120, "format":"dash", "timelength":30000,
+            "dash":{"video":[
+                {"id":120,"baseUrl":"https://a.test/120","SegmentBase":{"indexRange":"800-1400"}},
+                {"id":80,"base_url":"https://a.test/80","segment_base":{"index_range":"700-999"}}
+            ],"audio":[{"id":30280,"baseUrl":"https://a.test/a","SegmentBase":{"indexRange":"123-456"}}]}
+        }"#).unwrap();
+        let play = build_playurl_from_web_response(wire, 120, 0, "auto", "auto").unwrap();
+        assert_eq!(play.video_head, Some(1401));
+        assert_eq!(play.audio_head, Some(457));
+        assert_eq!(play.variants.len(), 1);
+        assert_eq!(play.variants[0].quality, 80);
+        assert_eq!(play.variants[0].head, Some(1000));
     }
 
     #[test]

@@ -186,6 +186,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             interactiveVideo.reset()
             clearPlaybackCompletionObserver()
             itemStatusObservation = nil
+            MediaNetwork.shared.waiting(sessionID, false)
             playerTimeControlObservation?.invalidate()
             playerTimeControlObservation = nil
             if let player {
@@ -390,8 +391,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             let qualities = normalizedQualities(from: initial)
             let targetQn = resolveTargetQn(preferredQn: preferredQn, qualities: qualities, fallback: initial.quality)
             let info: PlayUrlDTO
-            if targetQn == initial.quality {
-                info = initial
+            if let selected = initial.selecting(targetQn) {
+                info = selected
             } else {
                 info = try await fetchPlayUrl(for: item, qn: targetQn, audioQn: requestedAudioQn)
             }
@@ -421,7 +422,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                 )
             }
 
-            let prep = try await engine.makeItem(for: info)
+            let prep = try await prepareMedia(info, start: nil)
             guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else {
                 prep.release()
                 AppLog.debug("player", "丢弃过期播放器加载结果", metadata: [
@@ -892,6 +893,13 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     /// disable PiP to force its window closed.
     var isPictureInPictureActive: Bool { behaviorState.pictureInPictureIsActive }
 
+    private func prepareMedia(_ info: PlayUrlDTO, start: Double?) async throws -> EnginePreparation {
+        let position = start ?? PlayerResumePolicy.targetSeconds(milliseconds: pendingResumeMs ?? 0,
+            duration: Double(info.durationMs) / 1000, isExplicit: pendingResumeIsLocal || lastLoadedItem?.resumePositionMs != nil)
+        return try await engine.makeItem(for: info, startSeconds: position.isFinite ? max(0, position) : 0,
+                                         automatic: cdnSelection == MediaCDNService.auto.rawValue)
+    }
+
     private func configureExternalPlayback(for player: AVPlayer) {
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
@@ -1037,7 +1045,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             }
             guard isCurrentLoad(generation, aid: aid, cid: cid) else { return }
             rememberPlayURL(info)
-            let prep = try await engine.makeItem(for: info)
+            let prep = try await prepareMedia(info, start: resumeAt.seconds)
             guard isCurrentLoad(generation, aid: aid, cid: cid) else {
                 prep.release()
                 return
@@ -1177,6 +1185,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         sponsorBlock.detach()
         itemStatusObservation = nil
         guard let player else { return }
+        MediaNetwork.shared.waiting(sessionID, false)
         playerTimeControlObservation?.invalidate()
         playerTimeControlObservation = nil
         suppressNextObservedPlaybackIntent(.pause)
@@ -1198,6 +1207,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         sponsorBlock.detach()
         audioVolumeRampTask?.cancel()
         audioVolumeRampTask = nil
+        MediaNetwork.shared.waiting(sessionID, false)
         playerTimeControlObservation?.invalidate()
         playerTimeControlObservation = nil
         clearPlaybackCompletionObserver()
@@ -1235,12 +1245,11 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             object: item,
             queue: .main
         ) { [weak self, weak player, weak item] _ in
-            guard let self,
-                  let player,
-                  let item, player.currentItem === item,
-                  !self.isClosing,
-                  self.player === player else { return }
-            self.handlePlaybackCompleted()
+            MainActor.assumeIsolated {
+                guard let self, let player, let item, player.currentItem === item,
+                      !self.isClosing, self.player === player else { return }
+                self.handlePlaybackCompleted()
+            }
         }
     }
 
@@ -1298,6 +1307,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private func handleObservedPlaybackState(_ status: AVPlayer.TimeControlStatus,
                                             observedPlayer: AVPlayer? = nil) {
         guard !isClosing, !settlingCompletion else { return }
+        MediaNetwork.shared.waiting(sessionID, !isCurrentSourceOffline && status == .waitingToPlayAtSpecifiedRate)
         if status == .waitingToPlayAtSpecifiedRate {
             if waitStart == nil { waitStart = CACurrentMediaTime() }
         } else if let start = waitStart {
@@ -1577,7 +1587,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         currentAudioQn = info.audioQuality
         rememberPlayURL(info)
 
-        let prep = try await engine.makeItem(for: info)
+        let prep = try await prepareMedia(info, start: nil)
         guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else {
             prep.release()
             AppLog.debug("player", "丢弃过期离线播放器加载结果", metadata: [
@@ -1866,7 +1876,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         if let graph = info.interaction?.graphVersion, graph != activeInteractiveInfo?.graphVersion {
             throw InteractiveVideoCoordinator.StoryError("剧情图已更新，请重新打开视频")
         }
-        let prep = try await engine.makeItem(for: info)
+        let prep = try await prepareMedia(info, start: nil)
         guard !isClosing, !Task.isCancelled, loadGeneration == generation,
               self.player === player, player.currentItem === outgoing else { prep.release(); return false }
         stopHeartbeat()
@@ -2019,7 +2029,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         ])
 
         do {
-            let prep = try await engine.makeItem(for: info)
+            let prep = try await prepareMedia(info, start: resumeAt.seconds)
             guard isCurrentLoad(generation, aid: expectedAid, cid: expectedCid),
                   player === previousPlayer, previousPlayer.currentItem === previousItem,
                   currentQn == expectedQn, currentAudioQn == expectedAudioQn else {
@@ -2040,6 +2050,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             // Recreate the suspended decoder/display pipeline, not just its
             // source item. SwiftUI will bind this new identity to native AVKit.
             // Retire old KVO before pausing so it cannot change the new intent.
+            MediaNetwork.shared.waiting(sessionID, false)
             playerTimeControlObservation?.invalidate()
             playerTimeControlObservation = nil
             previousPlayer.pause()
@@ -2258,7 +2269,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             }
             guard isCurrentLoad(generation, aid: aid, cid: cid) else { return }
             rememberPlayURL(info)
-            let prep = try await engine.makeItem(for: info)
+            let prep = try await prepareMedia(info, start: resumeAt.seconds)
             guard isCurrentLoad(generation, aid: aid, cid: cid) else {
                 prep.release()
                 return

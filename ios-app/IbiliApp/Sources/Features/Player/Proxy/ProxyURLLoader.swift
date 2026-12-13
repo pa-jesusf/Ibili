@@ -187,7 +187,7 @@ struct ProbeRaceOutcome {
     let winnerURL: URL
     let winnerElapsedMs: Int
     let raceMs: Int
-    let data: Data
+    var data: Data
     let totalBytes: Int64?
     let attempts: [String]
     var validator: String? = nil

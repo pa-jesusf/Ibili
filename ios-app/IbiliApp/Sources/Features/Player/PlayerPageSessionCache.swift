@@ -32,6 +32,10 @@ final class PlayerPageSessionCache {
     func storePlayURL(_ info: PlayUrlDTO, variant: String) {
         let key = PlayerPagePlayURLKey(qn: info.quality, audioQn: info.audioQuality, variant: variant)
         playURLs[key] = info
+        for track in info.variants {
+            let alternate = PlayerPagePlayURLKey(qn: track.quality, audioQn: info.audioQuality, variant: variant)
+            playURLs[alternate] = info.selecting(track.quality)
+        }
     }
 
     func playURL(qn: Int64, audioQn: Int64, variant: String) -> PlayUrlDTO? {
