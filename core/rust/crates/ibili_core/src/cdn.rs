@@ -264,6 +264,7 @@ mod tests {
         assert!(ranked[0].starts_with("https://upos-sz-mirrorali.bilivideo.com/"));
     }
 
+    #[test]
     fn empty_input_returns_empty() {
         assert!(rank_urls(&[], Some(DEFAULT_CDN_HOST)).is_empty());
     }
