@@ -147,6 +147,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
     let beginTemporarySpeedBoost: () -> Bool
     let endTemporarySpeedBoost: () -> Void
     var shouldResumePlaybackAfterNativeFullscreenExit: () -> Bool = { false }
+    var onFirstFrame: (AVPlayerItem) -> Void = { _ in }
     let onCreated: (AVPlayerViewController) -> Void
     let onPresentationEvent: (PlayerPresentationEvent) -> Void
     var onSeekToTime: ((Int64) -> Void)? = nil
@@ -166,6 +167,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
         vc.updatesNowPlayingInfoCenter = false
         context.coordinator.assignedPlayerID = ObjectIdentifier(player)
         context.coordinator.observePresentationSize(of: player)
+        context.coordinator.observeDisplay(vc)
         vc.delegate = context.coordinator
         DispatchQueue.main.async {
             onCreated(vc)
@@ -322,6 +324,16 @@ struct PlayerContainer: UIViewControllerRepresentable {
         private var isDismantled = false
         fileprivate weak var timecodeTap: UITapGestureRecognizer?
         private var pendingDanmakuSeek: (seconds: Int64, player: AVPlayer, item: AVPlayerItem)?
+        private var displayObservation: NSKeyValueObservation?
+        func observeDisplay(_ vc: AVPlayerViewController) {
+            displayObservation = vc.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] vc, _ in
+                DispatchQueue.main.async {
+                    guard let self, !self.isDismantled, vc.isReadyForDisplay,
+                          vc.player === self.parent.player, let item = vc.player?.currentItem else { return }
+                    self.parent.onFirstFrame(item)
+                }
+            }
+        }
         private var currentItemObservation: NSKeyValueObservation?
         private var presentationSizeObservation: NSKeyValueObservation?
         private var fullscreenOrientationOwner: PlayerFullscreenOrientationOwner?
@@ -338,6 +350,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
 
         func prepareForDismantle(controller vc: AVPlayerViewController) {
             isDismantled = true
+            displayObservation = nil
             pendingDanmakuSeek = nil
             fullscreenTransitionState.reset()
             entryInterfaceOrientation = nil

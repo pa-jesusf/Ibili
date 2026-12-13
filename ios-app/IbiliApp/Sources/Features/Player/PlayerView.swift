@@ -114,6 +114,19 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var playbackIntentRevision = UUID()
     private var playerTimeControlObservation: PlayerTimeControlObservation?
     private var isPlaybackCompleted = false
+    private var settlingCompletion = false
+    private var loadStart: TimeInterval?
+    private var waitStart: TimeInterval?
+
+    func firstFrameReady(_ item: AVPlayerItem) {
+        guard let loadStart, player?.currentItem === item else { return }
+        self.loadStart = nil
+        AppLog.info("player", "首帧可显示", metadata: [
+            "firstFrameMs": String(Int((CACurrentMediaTime() - loadStart) * 1000)),
+            "source": isCurrentSourceOffline ? "local" : "remote",
+            "qn": String(currentQn), "cid": String(cid)
+        ])
+    }
     private var isRecoveringPlaybackFromPageCache = false
     private var transientPauseSuppressionDeadline = Date.distantPast
     private var transientPauseSuppressionContext: PlayerTransientPauseSuppressionContext?
@@ -245,6 +258,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         offlineOnly: Bool = false
     ) async {
         guard !isClosing, !Task.isCancelled else { return }
+        let requestTime = CACurrentMediaTime()
         // Some entry points (notably the search results grid) hand us
         // a `FeedItemDTO` with `cid == 0` because the upstream
         // search-by-type endpoint omits cids. Resolve it via the view
@@ -277,6 +291,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             ])
             return
         }
+        loadStart = requestTime
+        waitStart = nil
         let startedAt = CFAbsoluteTimeGetCurrent()
         loadGeneration &+= 1
         let generation = loadGeneration
@@ -695,7 +711,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         case .play:
             Task { @MainActor in
                 guard !self.isClosing else { return }
-                self.isPlaybackCompleted = false
+                if self.isPlaybackCompleted { self.restartCurrentItem(); return }
                 self.handle(.playbackIntentChanged(.play))
                 let generation = self.loadGeneration
                 let alive = await self.isEngineAlive()
@@ -710,9 +726,14 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
 
     func pauseForPlaybackCompletion() {
         guard !isClosing else { return }
+        guard !isPlaybackCompleted else { return }
+        settlingCompletion = true
+        defer { settlingCompletion = false }
         isPlaybackCompleted = true
-        handle(.playbackIntentChanged(.pause))
+        // Stop transport before restoring the default rate. A live rate write
+        // here can synchronously re-enter KVO as an apparent native replay.
         player?.pause()
+        handle(.playbackIntentChanged(.pause))
         refreshSystemMediaSession()
     }
 
@@ -908,7 +929,13 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         temporaryPlaybackRateOverride = nil
         temporaryPlaybackRateRestore = nil
         isTemporarySpeedBoostActive = false
-        if let restoreRate { (targetPlayer ?? player)?.setUserPlaybackRate(restoreRate) }
+        if let restoreRate, let transport = targetPlayer ?? player {
+            if isPlaybackCompleted || transport.timeControlStatus == .paused {
+                if transport.defaultRate != restoreRate { transport.defaultRate = restoreRate }
+            } else {
+                transport.setUserPlaybackRate(restoreRate)
+            }
+        }
         refreshSystemMediaSession()
     }
 
@@ -1231,10 +1258,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             refreshSystemMediaSession()
             return
         }
-        isPlaybackCompleted = true
-        handle(.playbackIntentChanged(.pause))
-        player?.pause()
-        refreshSystemMediaSession()
+        guard !isPlaybackCompleted else { return }
+        pauseForPlaybackCompletion()
         playbackCompletionSignal &+= 1
     }
 
@@ -1272,7 +1297,17 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
 
     private func handleObservedPlaybackState(_ status: AVPlayer.TimeControlStatus,
                                             observedPlayer: AVPlayer? = nil) {
-        guard !isClosing else { return }
+        guard !isClosing, !settlingCompletion else { return }
+        if status == .waitingToPlayAtSpecifiedRate {
+            if waitStart == nil { waitStart = CACurrentMediaTime() }
+        } else if let start = waitStart {
+            waitStart = nil
+            if status == .playing {
+                AppLog.info("player", "缓冲结束", metadata: [
+                    "waitMs": String(Int((CACurrentMediaTime() - start) * 1000)), "cid": String(cid)
+                ])
+            }
+        }
         if status == .paused, interactiveVideo.isEnabled, let player,
            let item = player.currentItem, item.duration.seconds.isFinite,
            player.currentTime().seconds >= item.duration.seconds - 0.05 {
@@ -1384,7 +1419,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     func prepareForNativeFullscreenExit(shouldResumePlayback: Bool) {
-        guard !isClosing, shouldResumePlayback else { return }
+        guard !isClosing, !isPlaybackCompleted, shouldResumePlayback else { return }
         armTransientPauseSuppression(for: .nativeFullscreenExit)
         suppressNextObservedPlaybackIntent(.pause)
     }
@@ -2948,6 +2983,7 @@ struct PlayerView: View {
                                         beginTemporarySpeedBoost: { vm.beginTemporarySpeedBoost() },
                                         endTemporarySpeedBoost: { vm.endTemporarySpeedBoost() },
                                         shouldResumePlaybackAfterNativeFullscreenExit: { vm.shouldResumePlaybackAfterNativeFullscreenExit },
+                                        onFirstFrame: { vm.firstFrameReady($0) },
                                         onCreated: { vc in playerVCRef.vc = vc },
                                         onPresentationEvent: handlePresentationEvent,
                                         onSeekToTime: { seekTo(seconds: $0) },

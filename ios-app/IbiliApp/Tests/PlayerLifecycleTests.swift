@@ -56,6 +56,35 @@ final class PlayerLifecycleTests: XCTestCase {
         XCTAssertNil(model.player)
     }
 
+    func testEndDuringBoostDoesNotSeekOrRestartWhenFingerLifts() async {
+        for pauseFirst in [true, false] {
+            let item = AVPlayerItem(asset: AVMutableComposition())
+            let player = LifecyclePlayer(playerItem: item)
+            let vm = PlayerViewModel(initialPlayer: player)
+            defer { vm.teardown() }
+            vm.handle(.interfaceActivated)
+            vm.handle(.interfaceDidAppear)
+            player.rate = 1.5
+            XCTAssertTrue(vm.beginTemporarySpeedBoost())
+            var seeks = 0
+            player.seekSubmitted = { seeks += 1 }
+            if pauseFirst { player.pause() }
+            NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: item)
+            vm.endTemporarySpeedBoost()
+            await Task.yield()
+            XCTAssertEqual(vm.playbackCompletionSignal, 1)
+            XCTAssertEqual(player.defaultRate, 1.5)
+            XCTAssertEqual(player.rate, 0)
+            XCTAssertFalse(vm.isTemporarySpeedBoostActive)
+            XCTAssertEqual(seeks, 0)
+            let replay = expectation(description: "Native play restarts")
+            player.seekSubmitted = { replay.fulfill() }
+            player.rate = 1.5
+            await fulfillment(of: [replay], timeout: 2)
+            player.finishSeek()
+        }
+    }
+
     func testPauseDuringSlowReplayRemainsAuthoritativeForPlayingAndCompletedPlayers() async {
         for initialIntent in [PlayerIntent.play, .pause] {
             let player = LifecyclePlayer(playerItem: AVPlayerItem(asset: AVMutableComposition()))
