@@ -830,7 +830,6 @@ final class VirtualizedCollectionLifecycleTests: XCTestCase {
             onLoadMore: {},
             onOpen: nil,
             onPrefetch: { _, _ in },
-            onViewportChanged: { _ in },
             onScrollOffsetChanged: { _ in },
             onBottomStateChanged: { _ in },
             splitTransitionCoordinator: nil,

@@ -105,7 +105,6 @@ struct VirtualizedCollectionSurface<Item: Identifiable & Hashable>: UIViewContro
     var onLoadMore: () -> Void = {}
     var onOpen: ((Item) -> Void)? = nil
     var onPrefetch: ([Item], CGFloat) -> Void = { _, _ in }
-    var onViewportChanged: ([Item]) -> Void = { _ in }
     var onScrollOffsetChanged: (CGFloat) -> Void = { _ in }
     var onBottomStateChanged: (VirtualizedCollectionBottomState) -> Void = { _ in }
     var splitTransitionIdentity: ((Item) -> FeedStableIdentity?)? = nil
@@ -142,7 +141,6 @@ struct VirtualizedCollectionSurface<Item: Identifiable & Hashable>: UIViewContro
             onLoadMore: onLoadMore,
             onOpen: onOpen,
             onPrefetch: onPrefetch,
-            onViewportChanged: onViewportChanged,
             onScrollOffsetChanged: onScrollOffsetChanged,
             onBottomStateChanged: onBottomStateChanged,
             splitTransitionCoordinator: splitTransitionCoordinator,
@@ -197,8 +195,6 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
     private var bottomProximity: CGFloat = 36
     private var lastBottomState: VirtualizedCollectionBottomState?
     private var bottomScrollWork: DispatchWorkItem?
-    private var visibleIDs: Set<Item.ID> = []
-    private var viewportPublishScheduled = false
     private weak var scrollState: FeedChromeScrollState?
     private weak var splitTransitionCoordinator: SplitFeedTransitionCoordinator?
     private var splitTransitionConfiguration: SplitFeedTransitionConfiguration?
@@ -219,7 +215,6 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
     private var onLoadMore: () -> Void = {}
     private var onOpen: ((Item) -> Void)?
     private var onPrefetch: ([Item], CGFloat) -> Void = { _, _ in }
-    private var onViewportChanged: ([Item]) -> Void = { _ in }
     private var onScrollOffsetChanged: (CGFloat) -> Void = { _ in }
     private var onBottomStateChanged: (VirtualizedCollectionBottomState) -> Void = { _ in }
 
@@ -307,7 +302,6 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
         onLoadMore: @escaping () -> Void,
         onOpen: ((Item) -> Void)?,
         onPrefetch: @escaping ([Item], CGFloat) -> Void,
-        onViewportChanged: @escaping ([Item]) -> Void,
         onScrollOffsetChanged: @escaping (CGFloat) -> Void,
         onBottomStateChanged: @escaping (VirtualizedCollectionBottomState) -> Void,
         splitTransitionCoordinator: SplitFeedTransitionCoordinator?,
@@ -353,7 +347,6 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
         self.onLoadMore = onLoadMore
         self.onOpen = onOpen
         self.onPrefetch = onPrefetch
-        self.onViewportChanged = onViewportChanged
         self.onScrollOffsetChanged = onScrollOffsetChanged
         self.onBottomStateChanged = onBottomStateChanged
         if self.splitTransitionCoordinator !== splitTransitionCoordinator {
@@ -384,7 +377,7 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
             structureChanged: structureChanged,
             changedIDs: changedIDs,
             reconfigureHeader: shouldReconfigureHeader,
-            reconfigureFooter: true
+            reconfigureFooter: hasFooter
         )
         registerSplitTransitionSource()
         applyPendingAnchorIfPossible()
@@ -428,7 +421,9 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
         // Content-only updates need neither a new full snapshot nor diffing.
         // Retained prefetch cells catch up by revision in willDisplay.
         if !structureChanged {
-            let changed = Set(changedIDs)
+            guard !changedIDs.isEmpty || reconfigureHeader || reconfigureFooter else { return }
+            let updateAllRows = changedIDs.count == orderedIDs.count
+            let changed = updateAllRows ? [] : Set(changedIDs)
             for index in collectionView.indexPathsForVisibleItems {
                 guard let element = dataSource.itemIdentifier(for: index),
                       let cell = collectionView.cellForItem(at: index) else { continue }
@@ -436,15 +431,11 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
                 switch element {
                 case .header: update = reconfigureHeader
                 case .footer: update = reconfigureFooter
-                case .item(let id): update = changed.contains(id)
+                case .item(let id): update = updateAllRows || changed.contains(id)
                 }
                 if update { configure(cell, for: element, at: index) }
             }
             return
-        }
-        if structureChanged {
-            visibleIDs.removeAll(keepingCapacity: true)
-            onViewportChanged([])
         }
 
         var snapshot = NSDiffableDataSourceSnapshot<Section, ElementID>()
@@ -459,12 +450,12 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
             snapshot.appendItems([.footer], toSection: .footer)
         }
 
-        let currentItems = Set(dataSource.snapshot().itemIdentifiers)
+        let current = dataSource.snapshot()
         var reconfigured = changedIDs.map(ElementID.item)
         if hasHeader, reconfigureHeader { reconfigured.append(.header) }
         if hasFooter, reconfigureFooter { reconfigured.append(.footer) }
         let existing = reconfigured.filter {
-            currentItems.contains($0) && snapshot.indexOfItem($0) != nil
+            current.indexOfItem($0) != nil && snapshot.indexOfItem($0) != nil
         }
         if !existing.isEmpty {
             snapshot.reconfigureItems(existing)
@@ -660,11 +651,11 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
         DispatchQueue.main.async { [weak self] in
             guard let self,
                   self.completedScrollToItemID != id,
-                  let itemIndex = self.orderedIDs.firstIndex(of: id),
-                  self.dataSource.snapshot().indexOfItem(.item(id)) != nil else { return }
+                  self.itemByID[id] != nil,
+                  let indexPath = self.dataSource.indexPath(for: .item(id)) else { return }
             self.collectionView.layoutIfNeeded()
             self.collectionView.scrollToItem(
-                at: IndexPath(item: itemIndex, section: self.contentSectionIndex),
+                at: indexPath,
                 at: .centeredVertically,
                 animated: true
             )
@@ -679,12 +670,10 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
         }
         collectionView.layoutIfNeeded()
         let element = ElementID.item(lastID)
-        guard dataSource.snapshot().indexOfItem(element) != nil,
-              let itemIndex = orderedIDs.firstIndex(of: lastID) else {
+        guard let indexPath = dataSource.indexPath(for: element) else {
             retryScrollToBottom(animated: animated, remainingAttempts: remainingAttempts)
             return
         }
-        let indexPath = IndexPath(item: itemIndex, section: contentSectionIndex)
         collectionView.scrollToItem(at: indexPath, at: .bottom, animated: animated)
         if !animated {
             publishBottomStateIfNeeded()
@@ -720,21 +709,6 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
         }
     }
 
-    private func scheduleViewportPublish(force: Bool = false) {
-        guard force || (!collectionView.isDragging && !collectionView.isDecelerating) else { return }
-        guard !viewportPublishScheduled else { return }
-        viewportPublishScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.viewportPublishScheduled = false
-            guard force || (!self.collectionView.isDragging && !self.collectionView.isDecelerating) else { return }
-            let items = self.orderedIDs.compactMap { id in
-                self.visibleIDs.contains(id) ? self.itemByID[id] : nil
-            }
-            self.onViewportChanged(items)
-        }
-    }
-
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let rawOffset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         scrollState?.update(rawOffset: rawOffset)
@@ -744,18 +718,15 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if !decelerate {
-            scheduleViewportPublish(force: true)
             publishBottomStateIfNeeded()
         }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        scheduleViewportPublish(force: true)
         publishBottomStateIfNeeded()
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-        scheduleViewportPublish(force: true)
         publishBottomStateIfNeeded()
     }
 
@@ -774,18 +745,8 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
         }
         guard indexPath.section == contentSectionIndex,
               orderedIDs.indices.contains(indexPath.item) else { return }
-        let id = orderedIDs[indexPath.item]
-        if visibleIDs.insert(id).inserted { scheduleViewportPublish() }
         if indexPath.item >= max(0, orderedIDs.count - prefetchThreshold) {
             onLoadMore()
-        }
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        guard indexPath.section == contentSectionIndex,
-              orderedIDs.indices.contains(indexPath.item) else { return }
-        if visibleIDs.remove(orderedIDs[indexPath.item]) != nil {
-            scheduleViewportPublish()
         }
     }
 

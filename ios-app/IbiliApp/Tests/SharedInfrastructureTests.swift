@@ -20,6 +20,23 @@ final class SharedInfrastructureTests: XCTestCase {
 
     private struct Row: Identifiable, Hashable { let id: Int; var text: String }
 
+    func testCollectionEvaluatesIdentityOncePerInputAndKeepsFirstDuplicate() {
+        final class Counter { var reads = 0 }
+        struct MeasuredRow: Identifiable, Hashable {
+            let value: String
+            let counter: Counter
+            var id: String { counter.reads += 1; return String(value.prefix(1)) }
+            static func == (lhs: Self, rhs: Self) -> Bool { lhs.value == rhs.value }
+            func hash(into hasher: inout Hasher) { hasher.combine(value) }
+        }
+        let counter = Counter()
+        let rows = ["a1", "b1", "a2"].map { MeasuredRow(value: $0, counter: counter) }
+        var state = CollectionItemState<MeasuredRow>()
+        XCTAssertTrue(state.update(rows).structure)
+        XCTAssertEqual(counter.reads, rows.count)
+        XCTAssertEqual(state.itemByID["a"]?.value, "a1")
+    }
+
     func testCollectionVersionSkipsProducerAndReportsOnlyChangedRows() {
         var state = CollectionItemState<Row>()
         let rows = [Row(id: 1, text: "a"), Row(id: 2, text: "b")]

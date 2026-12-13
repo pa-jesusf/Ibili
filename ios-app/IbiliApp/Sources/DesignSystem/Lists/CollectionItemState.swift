@@ -24,10 +24,13 @@ struct CollectionItemState<Item: Identifiable & Hashable> {
         var ids: [Item.ID] = []
         var changed: [Item.ID] = []
         ids.reserveCapacity(items.count)
-        for item in items where next[item.id] == nil {
-            ids.append(item.id)
-            next[item.id] = item
-            if itemByID[item.id] != item { changed.append(item.id) }
+        next.reserveCapacity(items.count)
+        for item in items {
+            let id = item.id
+            guard next[id] == nil else { continue }
+            ids.append(id)
+            next[id] = item
+            if itemByID[id] != item { changed.append(id) }
         }
         let structure = !initialized || orderedIDs != ids
         if reconfigureEdges, structure {
