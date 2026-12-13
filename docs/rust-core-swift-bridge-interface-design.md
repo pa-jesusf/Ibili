@@ -35,7 +35,7 @@ SwiftUI Feature / ViewModel
 `ios-app/IbiliApp/Sources/Bridge/` 当前包含：
 
 - `CoreClient.swift`：共享 bridge client 和错误映射
-- `CoreDTOs.swift`：供 feature 使用的可编码 / 可解码 DTO
+- `Bridge/DTOs/`：供 feature 使用的可编码 / 可解码 DTO
 - `SessionStore.swift`：会话快照的本地持久化
 - `BiliImageURL.swift`：应用内共用的图片 URL 归一化辅助逻辑
 

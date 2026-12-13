@@ -82,7 +82,7 @@ Features/
 当前文件包括：
 
 - `CoreClient.swift`
-- `CoreDTOs.swift`
+- `Bridge/DTOs/`
 - `SessionStore.swift`
 - `BiliImageURL.swift`
 

@@ -16,7 +16,7 @@ xcrun swiftc -swift-version 5 -enable-testing -emit-library -emit-module -module
     -I core/rust/crates/ibili_ffi/include -L core/rust/target/debug -libili_ffi \
     -Xlinker -rpath -Xlinker "$PROJECT_ROOT/core/rust/target/debug" \
     "$SOURCES/Bridge/BlockingWorkQueue.swift" "$SOURCES/Bridge/CoreClient.swift" \
-    "$SOURCES/Bridge/CoreDTOs.swift" "$SOURCES/App/VideoLinkRequest.swift" \
+    "$SOURCES/Bridge/DTOs/"*.swift "$SOURCES/App/VideoLinkRequest.swift" \
     "$SOURCES/Bridge/InteractiveVideoDTOs.swift" \
     "$SOURCES/Features/Auth/LoginDTOs.swift" "$SOURCES/Features/Player/BiliHTTP.swift" \
     "$SOURCES/Features/Home/PlayUrlPrefetcher.swift" \
