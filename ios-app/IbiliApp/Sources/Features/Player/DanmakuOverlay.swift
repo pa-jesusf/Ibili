@@ -4,9 +4,8 @@ import AVFoundation
 /// Lightweight danmaku controller that owns a `DanmakuCanvasView` and
 /// connects it to the active player's media timeline.
 ///
-/// Not an `ObservableObject` — the canvas materializes reusable Core
-/// Animation layers inside an `AVSynchronizedLayer`, so danmaku movement
-/// does not require SwiftUI body updates.
+/// The canvas animates reusable Core Animation layers independently
+/// of SwiftUI body updates.
 @MainActor
 final class DanmakuController {
     private(set) var canvasView: DanmakuCanvasView?

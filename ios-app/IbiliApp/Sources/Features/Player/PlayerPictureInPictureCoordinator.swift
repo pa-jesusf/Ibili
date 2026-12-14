@@ -25,6 +25,7 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
     var restoreInterface: ((@escaping (Bool) -> Void) -> Void)?
     var isRouteForeground: () -> Bool = { false }
     private let source = PictureInPictureSourceView()
+    private var allowsNativeSource = false
     private let inlineCover = UIView()
     private var controller: AVPictureInPictureController?
     private var possibleObservation: NSKeyValueObservation?
@@ -50,15 +51,20 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
     }
     deinit { NotificationCenter.default.removeObserver(self) }
 
-    func attach(player: AVPlayer, in host: PlayerInlineHostController, overlay: UIView, ownerID: UUID) {
+    func attach(player: AVPlayer, in host: PlayerInlineHostController, overlay: UIView, ownerID: UUID,
+                allowsNativeSource: Bool = true) {
         inlinePresentation.attach(ownerID: ownerID)
         observePlaybackRoute(of: player)
+        let eligibilityChanged = self.allowsNativeSource != allowsNativeSource
+        self.allowsNativeSource = allowsNativeSource
         if source.superview !== host.view {
             source.removeFromSuperview()
             source.frame = host.view.bounds
             source.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             host.view.insertSubview(source, at: 0)
             refreshMirroring()
+            updateNativeSource()
+        } else if eligibilityChanged {
             updateNativeSource()
         }
         if inlineCover.superview !== overlay {
@@ -133,7 +139,7 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
     private func updateNativeSource() {
         // Never detach the layer while the system owns a PiP transition.
         guard !state.isRetainingSession || isFloating else { return }
-        guard !isCasting, !isFloating, source.superview != nil, let player = observedPlayer else {
+        guard allowsNativeSource, !isCasting, !isFloating, source.superview != nil, let player = observedPlayer else {
             releaseNativeSource()
             return
         }
@@ -244,6 +250,7 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
         routeObservation = nil
         screenObservation = nil
         observedPlayer = nil
+        allowsNativeSource = false
         releaseNativeSource()
         if isCasting { isCasting = false }
         if isMirroring { isMirroring = false }

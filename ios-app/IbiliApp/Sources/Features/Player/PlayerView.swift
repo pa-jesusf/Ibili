@@ -469,6 +469,7 @@ struct PlayerView: View {
                     danmakuFontScale: settings.resolvedDanmakuFontScale(),
                     sourceVideoSizeHint: vm.currentVideoSizeHint,
                     playbackDuration: vm.playbackDuration,
+                    allowsAuxiliaryLayers: vm.isVideoReady && vm.isOverlayPresentationActive,
                     isTemporarySpeedBoostActive: { vm.isTemporarySpeedBoostActive },
                     canBeginTemporarySpeedBoost: { vm.canBeginTemporarySpeedBoost },
                     beginTemporarySpeedBoost: { vm.beginTemporarySpeedBoost() },
@@ -748,6 +749,7 @@ struct PlayerView: View {
             } else {
                 clearDanmakuTimeObserver()
                 clearDetailTimelineObserver()
+                danmaku.detach()
                 subtitle.detach()
             }
         }

@@ -120,6 +120,34 @@ final class PlayerLifecycleTests: XCTestCase {
         XCTAssertEqual(player.routeReads, reads)
     }
 
+    func testPendingOrStackedItemNeverAttachesAuxiliaryPlayerLayer() async throws {
+        let pip = PlayerPictureInPictureCoordinator()
+        let host = PlayerInlineHostController()
+        host.loadViewIfNeeded()
+        defer { pip.detach(from: host) }
+        let overlay = try XCTUnwrap(host.playback.contentOverlayView)
+        let player = LifecyclePlayer()
+        let owner = UUID()
+        func attach(eligible: Bool) {
+            pip.attach(player: player, in: host, overlay: overlay, ownerID: owner, allowsNativeSource: eligible)
+        }
+        attach(eligible: false)
+        let source = try XCTUnwrap(host.view.subviews.first?.layer as? AVPlayerLayer)
+        XCTAssertNil(source.player)
+        player.notifyCasting(true)
+        await Task.yield()
+        attach(eligible: true)
+        XCTAssertNil(source.player)
+        attach(eligible: false)
+        player.notifyCasting(false)
+        await Task.yield()
+        XCTAssertNil(source.player)
+        attach(eligible: true)
+        XCTAssertTrue(source.player === player)
+        attach(eligible: false)
+        XCTAssertNil(source.player)
+    }
+
     func testRouteChangesRebindOnlyTheCurrentInlinePlayer() async throws {
         let pip = PlayerPictureInPictureCoordinator()
         let host = PlayerInlineHostController()

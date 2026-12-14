@@ -127,7 +127,7 @@ final class PlayerInlineHostController: UIViewController {
 
 struct PlayerContainer: UIViewControllerRepresentable {
     let player: AVPlayer
-    let pictureInPicture: PlayerPictureInPictureCoordinator
+    @ObservedObject var pictureInPicture: PlayerPictureInPictureCoordinator
     let presentationOwnerID: UUID
     let sessionID: PlayerSessionID
     let title: String
@@ -143,6 +143,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
     let danmakuFontScale: Double
     var sourceVideoSizeHint: CGSize? = nil
     var playbackDuration: TimeInterval? = nil
+    var allowsAuxiliaryLayers = true
     let isTemporarySpeedBoostActive: () -> Bool
     let canBeginTemporarySpeedBoost: () -> Bool
     let beginTemporarySpeedBoost: () -> Bool
@@ -183,14 +184,16 @@ struct PlayerContainer: UIViewControllerRepresentable {
 
         let canvas = danmaku.prepareCanvas()
         canvas.playbackDuration = playbackDuration
-        canvas.renderingEnabled = danmakuEnabled && danmakuOpacity > 0
+        canvas.usesExternalClock = pictureInPicture.isCasting
+        canvas.renderingEnabled = allowsAuxiliaryLayers && danmakuEnabled && danmakuOpacity > 0
         canvas.blockLevel = danmakuBlockLevel
         canvas.preferredFrameRate = danmakuFrameRate
         canvas.normalStrokeWidth = CGFloat(danmakuStrokeWidth)
         canvas.normalFontWeight = danmakuFontWeight
         canvas.normalFontScale = CGFloat(danmakuFontScale)
         if let overlay = vc.contentOverlayView {
-            pictureInPicture.attach(player: player, in: host, overlay: overlay, ownerID: presentationOwnerID)
+            pictureInPicture.attach(player: player, in: host, overlay: overlay, ownerID: presentationOwnerID,
+                                    allowsNativeSource: allowsAuxiliaryLayers)
             canvas.alpha = CGFloat(danmakuEnabled ? danmakuOpacity : 0)
             let danmakuOverlay = PlayerDanmakuOverlayView(canvas: canvas)
             overlay.addSubview(danmakuOverlay)
@@ -294,7 +297,8 @@ struct PlayerContainer: UIViewControllerRepresentable {
         }
         context.coordinator.refreshFullscreenOrientationIfNeeded(controller: vc)
         if let overlay = vc.contentOverlayView {
-            pictureInPicture.attach(player: player, in: host, overlay: overlay, ownerID: presentationOwnerID)
+            pictureInPicture.attach(player: player, in: host, overlay: overlay, ownerID: presentationOwnerID,
+                                    allowsNativeSource: allowsAuxiliaryLayers)
         }
         context.coordinator.danmakuCanvas?.playbackDuration = playbackDuration
         context.coordinator.danmakuCanvas?.blockLevel = danmakuBlockLevel
@@ -303,7 +307,8 @@ struct PlayerContainer: UIViewControllerRepresentable {
         context.coordinator.danmakuCanvas?.normalFontWeight = danmakuFontWeight
         context.coordinator.danmakuCanvas?.normalFontScale = CGFloat(danmakuFontScale)
         context.coordinator.danmakuCanvas?.alpha = CGFloat(danmakuEnabled ? danmakuOpacity : 0)
-        context.coordinator.danmakuCanvas?.renderingEnabled = danmakuEnabled && danmakuOpacity > 0
+        context.coordinator.danmakuCanvas?.usesExternalClock = pictureInPicture.isCasting
+        context.coordinator.danmakuCanvas?.renderingEnabled = allowsAuxiliaryLayers && danmakuEnabled && danmakuOpacity > 0
         context.coordinator.subtitleOverlay?.setVisible(subtitleEnabled)
         context.coordinator.setHoldSpeedBadgeVisible(isTemporarySpeedBoostActive(), animated: true)
     }

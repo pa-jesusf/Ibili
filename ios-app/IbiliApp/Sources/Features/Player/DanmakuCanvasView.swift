@@ -1,6 +1,7 @@
 import UIKit
 import AVFoundation
 import CoreText
+import Combine
 
 // MARK: - Lane allocation
 
@@ -110,13 +111,8 @@ private final class DanmakuCachedSpecialText {
 
 // MARK: - Synchronized danmaku renderer
 
-/// GPU-composited danmaku renderer synchronized directly to the active
-/// `AVPlayerItem` timeline.
-///
-/// Source items remain as plain data. Only bullets intersecting a small media
-/// time window are materialized as reusable Core Animation layers. Movement,
-/// pause, rate changes and seeking are then driven by `AVSynchronizedLayer`
-/// rather than main-thread per-frame drawing.
+/// Both local and external playback animate a short window of reusable
+/// Core Animation layers. Only local playback binds a layer to the item.
 @MainActor
 final class DanmakuCanvasView: UIView {
 
@@ -226,7 +222,15 @@ final class DanmakuCanvasView: UIView {
     private var timeObserver: Any?
     private var currentItemObservation: NSKeyValueObservation?
     private var timeJumpObserver: NSObjectProtocol?
-    private var synchronizedLayer: AVSynchronizedLayer?
+    var usesExternalClock = false {
+        didSet {
+            guard usesExternalClock != oldValue, isRenderingActive else { return }
+            installSynchronizedLayer(for: player?.currentItem)
+        }
+    }
+    private weak var timelineItem: AVPlayerItem?
+    private var clockObservation: AnyCancellable?
+    private var synchronizedLayer: CALayer?
     private var normalContainerLayer: CALayer?
     private var specialContainerLayer: CALayer?
     private var lastLayoutSize: CGSize = .zero
@@ -389,7 +393,7 @@ final class DanmakuCanvasView: UIView {
 
     func attach(_ player: AVPlayer) {
         if self.player === player, currentItemObservation != nil {
-            if synchronizedLayer?.playerItem !== player.currentItem {
+            if timelineItem !== player.currentItem {
                 installSynchronizedLayer(for: player.currentItem)
             }
             return
@@ -432,10 +436,11 @@ final class DanmakuCanvasView: UIView {
 
     private func addScheduler(to player: AVPlayer) {
         let interval = CMTime(seconds: schedulerInterval, preferredTimescale: 600)
-        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            let seconds = time.seconds.isFinite ? max(0, time.seconds) : 0
-            Task { @MainActor [weak self] in
-                self?.handleSchedulerTick(at: seconds)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak player] time in
+            MainActor.assumeIsolated {
+                guard let self, let player, self.player === player, self.timelineItem != nil,
+                      time.seconds.isFinite else { return }
+                self.handleSchedulerTick(at: max(0, time.seconds))
             }
         }
     }
@@ -449,6 +454,7 @@ final class DanmakuCanvasView: UIView {
             return
         }
 
+        alignExternalClock(at: now)
         lastObservedPlaybackTime = now
         recycleExpiredLayers(at: now)
         scheduleItems(through: now + schedulingLookAhead, currentTime: now)
@@ -456,6 +462,8 @@ final class DanmakuCanvasView: UIView {
 
     private func installSynchronizedLayer(for item: AVPlayerItem?) {
         removeTimeJumpObserver()
+        clockObservation = nil
+        timelineItem = item
         liveWindow.removeAll()
         recycleAllActiveLayers()
         synchronizedLayer?.removeFromSuperlayer()
@@ -464,8 +472,23 @@ final class DanmakuCanvasView: UIView {
         specialContainerLayer = nil
         lastObservedPlaybackTime = nil
 
-        guard let item else { return }
-        let syncLayer = AVSynchronizedLayer(playerItem: item)
+        guard let item, let player else { return }
+        let syncLayer: CALayer
+        if usesExternalClock {
+            // The receiver owns the video surface. Keep the phone overlay off
+            // AVFoundation's item layer tree while AirPlay changes sources.
+            syncLayer = makeContainerLayer()
+            clockObservation = player.publisher(for: \.timeControlStatus, options: [.new]).map { _ in () }
+                .merge(with: player.publisher(for: \.rate, options: [.new]).map { _ in () })
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self, weak item, weak player] in
+                    guard let self, let item, let player, self.player === player,
+                          self.timelineItem === item, self.isRenderingActive else { return }
+                    self.alignExternalClock(at: self.resolvedPlaybackTime(), force: true)
+                }
+        } else {
+            syncLayer = AVSynchronizedLayer(playerItem: item)
+        }
         syncLayer.frame = bounds
         syncLayer.masksToBounds = true
         let normalLayer = makeContainerLayer()
@@ -480,18 +503,34 @@ final class DanmakuCanvasView: UIView {
         timeJumpObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemTimeJumped,
             object: item,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.resynchronizePresentation()
+            queue: nil
+        ) { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.timelineItem === item else { return }
+                self.resynchronizePresentation()
             }
         }
         resynchronizePresentation()
     }
 
+    // Re-anchor on seeks and speed changes. The existing scheduling tick
+    // corrects drift without a display link or any SwiftUI state updates.
+    private func alignExternalClock(at seconds: Double, force: Bool = false) {
+        guard usesExternalClock, let clock = synchronizedLayer, let player else { return }
+        let hostTime = CACurrentMediaTime()
+        guard force || abs(clock.convertTime(hostTime, from: nil) - seconds) > 0.1 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        clock.beginTime = layer.convertTime(hostTime, from: nil)
+        clock.timeOffset = seconds
+        clock.speed = player.timeControlStatus == .playing ? player.rate : 0
+        CATransaction.commit()
+    }
+
     private func resynchronizePresentation(at explicitTime: Double? = nil) {
         guard synchronizedLayer != nil, bounds.width > 0, bounds.height > 0 else { return }
         let now = explicitTime ?? resolvedPlaybackTime()
+        alignExternalClock(at: now, force: true)
         recycleAllActiveLayers()
         laneAllocator = DanmakuLaneAllocator(laneCount: laneCount)
         liveWindow.removeAll { $0.end <= now || $0.start > now }

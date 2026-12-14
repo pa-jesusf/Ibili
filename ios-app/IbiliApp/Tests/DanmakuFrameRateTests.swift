@@ -96,6 +96,47 @@ final class DanmakuLaneAllocatorTests: XCTestCase {
 
 @MainActor
 final class DanmakuSynchronizedLayerTests: XCTestCase {
+    func testCastClockTracksRatePauseSeekAndReturnToLocalTimeline() async throws {
+        let canvas = DanmakuCanvasView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
+        let window = mount(canvas)
+        defer { canvas.detach(); window.isHidden = true }
+        let item = AVPlayerItem(asset: AVMutableComposition())
+        let player = CastClockPlayer(playerItem: item)
+        canvas.usesExternalClock = true
+        canvas.attach(player)
+        canvas.layoutIfNeeded()
+        await Task.yield()
+        let clock = try XCTUnwrap(canvas.layer.sublayers?.first)
+        XCTAssertFalse(clock is AVSynchronizedLayer)
+        XCTAssertEqual(clock.speed, 0)
+        canvas.appendLocalEcho(DanmakuItemDTO(timeSec: 0, mode: 1, color: 0xFFFFFF, fontSize: 25, text: "test"))
+        XCTAssertEqual(clock.sublayers?.flatMap { $0.sublayers ?? [] }.count, 1)
+        player.rate = 2
+        await drainMainQueue()
+        XCTAssertEqual(clock.speed, 2)
+        player.rate = 0
+        await drainMainQueue()
+        XCTAssertEqual(clock.speed, 0)
+        player.seconds = 42
+        NotificationCenter.default.post(name: .AVPlayerItemTimeJumped, object: item)
+        await drainMainQueue()
+        XCTAssertEqual(clock.timeOffset, 42, accuracy: 0.001)
+        XCTAssertEqual(clock.sublayers?.flatMap { $0.sublayers ?? [] }.count, 0)
+        canvas.usesExternalClock = false
+        XCTAssertNil(clock.superlayer)
+        let sync = try XCTUnwrap(canvas.layer.sublayers?.first as? AVSynchronizedLayer)
+        XCTAssertTrue(sync.playerItem === item)
+        canvas.usesExternalClock = true
+        XCTAssertNil(sync.superlayer)
+        XCTAssertFalse(canvas.layer.sublayers?.first is AVSynchronizedLayer)
+    }
+
+    private func drainMainQueue() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
     func testPausedLiveMessagesDoNotAccumulateButLocalEchoCanReplay() async throws {
         let canvas = DanmakuCanvasView(frame: CGRect(x: 0, y: 0, width: 390, height: 220))
         let window = mount(canvas)
@@ -269,6 +310,21 @@ final class DanmakuSynchronizedLayerTests: XCTestCase {
             let alpha = pixels[offset + 3]
             let brightestChannel = max(pixels[offset], pixels[offset + 1], pixels[offset + 2])
             return alpha > 32 && brightestChannel > 180
+        }
+    }
+}
+
+private final class CastClockPlayer: AVPlayer {
+    var seconds = 0.0
+    private var speed: Float = 0
+    override func currentTime() -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+    override var timeControlStatus: AVPlayer.TimeControlStatus { speed > 0 ? .playing : .paused }
+    override var rate: Float {
+        get { speed }
+        set {
+            willChangeValue(forKey: "rate")
+            speed = newValue
+            didChangeValue(forKey: "rate")
         }
     }
 }
