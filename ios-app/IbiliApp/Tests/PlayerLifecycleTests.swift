@@ -88,8 +88,62 @@ final class PlayerLifecycleTests: XCTestCase {
         pip.attach(player: player, in: next, overlay: try XCTUnwrap(next.playback.contentOverlayView), ownerID: nextID)
         pip.inlineDidAppear(ownerID: nextID)
         XCTAssertFalse(pip.isActive)
-        XCTAssertTrue((next.view.subviews.first?.layer as? AVPlayerLayer)?.player === player)
+        XCTAssertTrue(pip.isCasting)
+        XCTAssertNil(try XCTUnwrap(next.view.subviews.first?.layer as? AVPlayerLayer).player)
         XCTAssertEqual(transitions, [.started, .stopped(.restored)])
+    }
+
+    func testCastingControlsAndDismissalDoNotPollAirPlayOrBindAnotherVideoTarget() throws {
+        let player = LifecyclePlayer()
+        player.casting = true
+        let model = PlayerViewModel(initialPlayer: player)
+        defer { model.teardown() }
+        let pip = model.pictureInPicture
+        let host = PlayerInlineHostController()
+        host.loadViewIfNeeded()
+        let overlay = try XCTUnwrap(host.playback.contentOverlayView)
+        let owner = UUID()
+        pip.attach(player: player, in: host, overlay: overlay, ownerID: owner)
+        let layer = try XCTUnwrap(host.view.subviews.first?.layer as? AVPlayerLayer)
+        XCTAssertNil(layer.player)
+        XCTAssertTrue(pip.isCasting)
+        let reads = player.routeReads
+        for automatic in [false, true, false, true] {
+            pip.attach(player: player, in: host, overlay: overlay, ownerID: owner)
+            pip.updateAutomaticStart(.init(normal: false, casting: automatic))
+        }
+        pip.startFloatingIfEnabled()
+        pip.detach(from: host)
+        XCTAssertTrue(pip.isFloating)
+        pip.closeFloating()
+        XCTAssertNil(layer.player)
+        XCTAssertEqual(player.routeReads, reads)
+    }
+
+    func testRouteChangesRebindOnlyTheCurrentInlinePlayer() async throws {
+        let pip = PlayerPictureInPictureCoordinator()
+        let host = PlayerInlineHostController()
+        host.loadViewIfNeeded()
+        let overlay = try XCTUnwrap(host.playback.contentOverlayView)
+        let first = LifecyclePlayer(), next = LifecyclePlayer()
+        let owner = UUID()
+        pip.attach(player: first, in: host, overlay: overlay, ownerID: owner)
+        let layer = try XCTUnwrap(host.view.subviews.first?.layer as? AVPlayerLayer)
+        XCTAssertTrue(layer.player === first)
+        first.notifyCasting(true)
+        await Task.yield()
+        XCTAssertTrue(pip.isCasting)
+        XCTAssertNil(layer.player)
+        first.notifyCasting(false)
+        await Task.yield()
+        XCTAssertFalse(pip.isCasting)
+        XCTAssertTrue(layer.player === first)
+        first.notifyCasting(true)
+        pip.attach(player: next, in: host, overlay: overlay, ownerID: owner)
+        await Task.yield()
+        XCTAssertFalse(pip.isCasting)
+        XCTAssertTrue(layer.player === next)
+        pip.detach(from: host)
     }
 
     func testMinimizingAStackOfPlayersDoesNotRevealAnotherPlayer() {
@@ -285,7 +339,17 @@ final class PlayerLifecycleTests: XCTestCase {
 
 private final class LifecyclePlayer: AVPlayer {
     var casting = false
-    override var isExternalPlaybackActive: Bool { casting }
+    private(set) var routeReads = 0
+    override var isExternalPlaybackActive: Bool {
+        routeReads += 1
+        return casting
+    }
+    func notifyCasting(_ active: Bool) {
+        let key = #keyPath(AVPlayer.isExternalPlaybackActive)
+        willChangeValue(forKey: key)
+        casting = active
+        didChangeValue(forKey: key)
+    }
     var seekSubmitted: (() -> Void)?
     private var seekCompletion: ((Bool) -> Void)?
     private var storedRate: Float = 0

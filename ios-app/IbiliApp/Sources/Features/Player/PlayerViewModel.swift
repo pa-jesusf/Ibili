@@ -217,7 +217,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         metadata["cid"] = String(cid)
         metadata["sessionID"] = sessionID.uuidString
         metadata["timeControlStatus"] = player.map { timeControlStatusDescription($0.timeControlStatus) } ?? "nil"
-        metadata["externalPlayback"] = String(player?.isExternalPlaybackActive == true)
+        metadata["externalPlayback"] = String(pictureInPicture.isCasting)
         metadata["playerRate"] = player.map { String($0.rate) } ?? "nil"
         metadata["playerDefaultRate"] = player.map { String($0.defaultRate) } ?? "nil"
         metadata["desiredPlaybackRate"] = String(desiredPlaybackRate)
@@ -918,7 +918,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             engineIsAlive: engineAlive,
             sourceIsOffline: isCurrentSourceOffline,
             itemHasFailed: trackedItem?.status == .failed,
-            presentationNeedsRecovery: presentationNeedsRecovery && !trackedPlayer.isExternalPlaybackActive
+            presentationNeedsRecovery: presentationNeedsRecovery && !pictureInPicture.isCasting
         )
         switch recoveryAction {
         case .none:
@@ -1326,7 +1326,10 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         } else {
             isPlaybackCompleted = false
         }
-        if let newPlayer { configureExternalPlayback(for: newPlayer) }
+        if let newPlayer {
+            configureExternalPlayback(for: newPlayer)
+            pictureInPicture.observePlaybackRoute(of: newPlayer)
+        }
         player = newPlayer
         updatePausedForDetailCollapse(from: newPlayer)
         if let newPlayer {

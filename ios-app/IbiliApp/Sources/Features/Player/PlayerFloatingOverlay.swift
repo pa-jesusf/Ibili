@@ -65,7 +65,7 @@ private struct FloatingPlayerCard: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 36)
-            } else {
+            } else if coordinator.isFloating {
                 FloatingVideoSurface(player: player)
                 LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .center, endPoint: .bottom)
             }
