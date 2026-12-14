@@ -157,51 +157,10 @@ struct ScrollOffsetCollapseDriver: ViewModifier {
 }
 
 struct FeedNavigationBackgroundOverlay: View {
-    /// 0 → fully expanded (large title), 1 → fully collapsed (inline).
     let collapseProgress: CGFloat
 
     var body: some View {
-        let p = min(1, max(0, collapseProgress))
-        let overlayOpacity = 0.64 + p * 0.26
-
-        ZStack(alignment: .top) {
-            // Use the system compositor-backed Material blur instead
-            // of an explicit `.blur(radius:)` pass. This is the
-            // smoothest option during live scrolling because UIKit /
-            // SwiftUI already optimise it as nav-bar style chrome.
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .mask(
-                    LinearGradient(
-                        colors: [
-                            Color.black.opacity(0.96),
-                            Color.black.opacity(0.62),
-                            Color.black.opacity(0.18),
-                            Color.clear
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-
-            // A tiny tint keeps text legible over bright thumbnails while
-            // still letting the underlying feed remain visible.
-            LinearGradient(
-                colors: [
-                    IbiliTheme.background.opacity(0.18 + p * 0.12),
-                    IbiliTheme.background.opacity(0.08 + p * 0.06),
-                    IbiliTheme.background.opacity(0.02),
-                    Color.clear
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: FeedSegmentedHeaderMetrics.expandedHeight + 24, alignment: .top)
-        .ignoresSafeArea(edges: .top)
-        .opacity(overlayOpacity)
-        .allowsHitTesting(false)
+        NavigationTopFade(strength: 0.70 + min(1, max(0, collapseProgress)) * 0.30)
     }
 }
 

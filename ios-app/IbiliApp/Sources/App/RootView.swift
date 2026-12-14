@@ -134,7 +134,7 @@ struct RootView: View {
             ZStack {
                 switch session.connectionState {
                 case .online:
-                    mainContent(size: proxy.size, canSplit: canSplit, usesSplit: usesSplit)
+                    mainContent(size: proxy.size, safeArea: proxy.safeAreaInsets, canSplit: canSplit, usesSplit: usesSplit)
                         .transition(.opacity)
                 case .offline(let message):
                     OfflineModeRootView(message: message)
@@ -245,7 +245,7 @@ struct RootView: View {
     }
 
     @ViewBuilder
-    private func mainContent(size: CGSize, canSplit: Bool, usesSplit: Bool) -> some View {
+    private func mainContent(size: CGSize, safeArea: EdgeInsets, canSplit: Bool, usesSplit: Bool) -> some View {
         if canSplit {
             let splitMetrics = splitLayoutMetrics(size: size, usesSplit: usesSplit)
             let transitionConfiguration = SplitFeedTransitionConfiguration(
@@ -272,7 +272,7 @@ struct RootView: View {
                     .environment(\.splitFeedTransitionCoordinator, splitFeedTransition)
                     .environment(\.splitFeedTransitionConfiguration, transitionConfiguration)
                     .frame(width: splitMetrics.leftWidth, height: size.height)
-                    .clipped()
+                    .clipShape(FeedColumnBounds(safeArea: safeArea))
                     .transaction { $0.animation = nil }
 
                 Divider()
@@ -369,6 +369,17 @@ struct RootView: View {
         } else {
             splitRootDismissWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + direction.duration, execute: work)
+        }
+    }
+
+    // The feed must not paint into the detail column during its transition.
+    // Keep the vertical safe areas available for scrolling under system bars.
+    private struct FeedColumnBounds: Shape {
+        let safeArea: EdgeInsets
+
+        func path(in rect: CGRect) -> Path {
+            Path(CGRect(x: rect.minX, y: rect.minY - safeArea.top, width: rect.width,
+                        height: rect.height + safeArea.top + safeArea.bottom))
         }
     }
 

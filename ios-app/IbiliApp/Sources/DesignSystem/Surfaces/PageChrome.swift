@@ -1,5 +1,40 @@
 import SwiftUI
 
+/// Use the actual inset of this column, including the tab bar, navigation bar
+/// and any pinned controls. The last few points fall inside the grid's gutter.
+struct NavigationTopFade: View {
+    var pinnedHeight: CGFloat = 0
+    var strength: CGFloat = 1
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        GeometryReader { proxy in
+            let inset = proxy.safeAreaInsets.top
+            let height = inset + pinnedHeight + 8
+            let fadeStart = pinnedHeight > 0 ? max(0, 1 - 26 / height) : 0.44
+            Rectangle()
+                .fill(.thinMaterial)
+                .overlay(IbiliTheme.background.opacity(reduceTransparency ? 1 : 0.62))
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: fadeStart),
+                            .init(color: .black.opacity(0.64), location: fadeStart + (1 - fadeStart) * 0.45),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                }
+                .frame(height: height)
+                .offset(y: -inset)
+                .opacity(strength)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 struct FeedChrome<Tab: Hashable & Identifiable, Content: View>: View {
     let title: String
     let tabs: [Tab]
