@@ -11,6 +11,10 @@ final class PlayerPlaybackCoordinator {
 
     private weak var active: PlayerViewModel?
 
+    func ownsPlayback(_ viewModel: PlayerViewModel) -> Bool {
+        active === viewModel
+    }
+
     func activate(_ viewModel: PlayerViewModel) {
         if active !== viewModel {
             // Opening a destination is not yet new playback. Keep the old
@@ -44,7 +48,7 @@ final class PlayerPlaybackCoordinator {
         // stopForReplacement synchronously updates the navigation hierarchy.
         // Give focus to the destination before allowing that callback to run.
         active = destination
-        return previous.handOffCastPlayer(replacingWith: item)
+        return previous.handOffCastPlayer(to: destination, replacingWith: item)
     }
 
     func unregister(_ viewModel: PlayerViewModel) {
@@ -55,12 +59,12 @@ final class PlayerPlaybackCoordinator {
 
     func stopForExternalPlayback() {
         guard let active else { return }
+        self.active = nil
         if active.isPictureInPictureActive {
             active.handle(.playbackIntentChanged(.pause))
             active.pictureInPicture.stopForReplacement()
         }
         active.handle(.interfaceDeactivated)
-        self.active = nil
     }
 }
 

@@ -174,7 +174,89 @@ final class PlayerLifecycleTests: XCTestCase {
         pip.detach(from: host)
     }
 
-    func testCastHandoffWaitsForSourceAndRetiredSessionCannotStopNewVideo() throws {
+    func testNavigatingDirectlyBetweenPlayersGivesOnlyForegroundPermissionToCast() throws {
+        let a = LifecyclePlayer(playerItem: AVPlayerItem(asset: AVMutableComposition()))
+        a.casting = true
+        let b = LifecyclePlayer(playerItem: AVPlayerItem(asset: AVMutableComposition()))
+        let first = PlayerViewModel(initialPlayer: a)
+        let second = PlayerViewModel(initialPlayer: b)
+        defer { first.teardown(); second.teardown() }
+        first.handle(.interfaceActivated)
+        first.handle(.interfaceDidAppear)
+        let original = try XCTUnwrap(a.currentItem)
+        first.prepareForStackBackground()
+        XCTAssertFalse(a.allowsExternalPlayback)
+        XCTAssertEqual(a.rate, 0)
+        second.handle(.interfaceActivated)
+        XCTAssertTrue(b.allowsExternalPlayback)
+        XCTAssertFalse(a.allowsExternalPlayback)
+        first.handle(.interfaceDidAppear) // stale appearance below B
+        XCTAssertFalse(a.allowsExternalPlayback)
+        first.handle(.interfaceActivated) // pop, before B's delayed teardown
+        XCTAssertFalse(b.allowsExternalPlayback)
+        XCTAssertTrue(a.allowsExternalPlayback)
+        XCTAssertTrue(a.currentItem === original)
+        XCTAssertGreaterThan(a.rate, 0)
+        second.prepareForDismissal()
+        XCTAssertTrue(a.allowsExternalPlayback)
+        first.prepareForDismissal()
+        XCTAssertFalse(a.allowsExternalPlayback)
+    }
+
+    func testReadyAfterBackCannotReclaimReceiverOrStartPlaying() async throws {
+        let original = LifecyclePlayer()
+        original.casting = true
+        let a = PlayerViewModel(initialPlayer: original)
+        let b = PlayerViewModel()
+        defer { a.teardown(); b.teardown() }
+        a.handle(.interfaceActivated)
+        a.handle(.interfaceDidAppear)
+        original.pause()
+        b.handle(.interfaceActivated)
+        let item = LifecycleDurationItem(asset: AVMutableComposition())
+        b.installPreparedPlayback(EnginePreparation(item: item, logSummary: [:], totalElapsedMs: 0,
+                                                   release: {}, exportDiagnostics: { _ in nil }))
+        let pending = try XCTUnwrap(b.player)
+        XCTAssertFalse(original.allowsExternalPlayback)
+        XCTAssertFalse(pending.allowsExternalPlayback)
+        XCTAssertTrue(b.isPreparingInitialItem)
+        a.handle(.interfaceActivated)
+        await Task.yield()
+        XCTAssertTrue(b.isVideoReady)
+        XCTAssertFalse(pending.allowsExternalPlayback)
+        XCTAssertEqual(pending.rate, 0)
+        XCTAssertTrue(original.allowsExternalPlayback)
+        XCTAssertEqual(original.rate, 0, "Returning preserves explicit user pause")
+    }
+
+    func testDismissedDuringInspectionDoesNotClaimAirPlayDuringTeardownGrace() async throws {
+        let runtime = PlayerRuntimeCoordinator.shared
+        let route = DeepLinkRouter.PlayerRoute(item: DeepLinkRouter.makeShell(aid: 12, bvid: "BV12"))
+        let model = runtime.viewModel(for: route.id)
+        defer { model.teardown() }
+        runtime.retainSessions(root: route, stack: [], foregroundRouteID: route.id)
+        model.installPreparedPlayback(EnginePreparation(item: LifecycleDurationItem(asset: AVMutableComposition()),
+                                                       logSummary: [:], totalElapsedMs: 0,
+                                                       release: {}, exportDiagnostics: { _ in nil }))
+        let player = try XCTUnwrap(model.player)
+        runtime.retainSessions(root: nil, stack: [], foregroundRouteID: nil)
+        await Task.yield()
+        XCTAssertTrue(model.isVideoReady)
+        XCTAssertFalse(player.allowsExternalPlayback)
+        XCTAssertEqual(player.rate, 0)
+    }
+
+    func testNewSourceDoesNotReadAirPlayStateDuringInspection() {
+        let pip = PlayerPictureInPictureCoordinator()
+        let player = LifecyclePlayer()
+        player.allowsExternalPlayback = false
+        let reads = player.routeReads
+        pip.observePlaybackRoute(of: player)
+        XCTAssertFalse(pip.isCasting)
+        XCTAssertEqual(player.routeReads, reads)
+    }
+
+    func testCastHandoffWaitsForSourceAndRetiredSessionCannotStopNewVideo() async throws {
         let runtime = PlayerRuntimeCoordinator.shared
         let route = DeepLinkRouter.PlayerRoute(item: DeepLinkRouter.makeShell(aid: 11, bvid: "BV11"))
         let oldItem = AVPlayerItem(asset: AVMutableComposition())
@@ -213,18 +295,35 @@ final class PlayerLifecycleTests: XCTestCase {
         XCTAssertGreaterThan(receiver.rate, 0)
         XCTAssertNil(next.player)
 
-        let newItem = AVPlayerItem(asset: AVMutableComposition())
+        XCTAssertTrue(receiver.allowsExternalPlayback)
+        receiver.setUserPlaybackRate(1.5)
+        let reads = receiver.routeReads
+        let newItem = LifecycleDurationItem(asset: AVMutableComposition())
         next.installPreparedPlayback(EnginePreparation(item: newItem, logSummary: [:], totalElapsedMs: 0,
                                                        release: {}, exportDiagnostics: { _ in nil }))
         XCTAssertTrue(next.player === receiver)
+        XCTAssertTrue(next.pictureInPicture.isCasting)
+        XCTAssertEqual(receiver.routeReads, reads)
         XCTAssertNil(previous.player)
         XCTAssertEqual(transitions, [.started, .stopped(.replaced)])
-        XCTAssertEqual(receiver.pauseCount, 1)
+        XCTAssertEqual(receiver.pauseCount, 0)
+        XCTAssertEqual(receiver.defaultRate, 1)
+        XCTAssertEqual(receiver.rate, 1)
+        XCTAssertTrue(receiver.allowsExternalPlayback)
+        next.handle(.interfaceDidAppear)
+        receiver.rate = 0
+        receiver.rate = 0
+        await Task.yield()
+        XCTAssertTrue(next.isVideoReady)
+        receiver.notifyCasting(false)
+        await Task.yield()
+        XCTAssertFalse(next.pictureInPicture.isCasting)
         NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: oldItem)
         previous.teardown()
         XCTAssertTrue(receiver.currentItem === newItem)
         XCTAssertGreaterThan(receiver.rate, 0)
-        XCTAssertEqual(receiver.pauseCount, 1)
+        XCTAssertEqual(receiver.pauseCount, 0)
+        XCTAssertTrue(receiver.allowsExternalPlayback)
         XCTAssertEqual(next.playbackCompletionSignal, 0)
     }
 

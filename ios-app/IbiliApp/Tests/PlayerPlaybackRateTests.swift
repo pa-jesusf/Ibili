@@ -1,5 +1,6 @@
 import AVFoundation
 import XCTest
+import Combine
 @testable import Ibili
 
 final class PlayerPlaybackRateTests: XCTestCase {
@@ -92,6 +93,39 @@ final class PlayerPlaybackRateTests: XCTestCase {
             active = false
             observation.invalidate()
             player.replaceCurrentItem(with: nil)
+        }
+    }
+
+    @MainActor
+    func testRealPlayerStartsOnlyAfterInspectionAndRespectsPauseDuringPreparation() async throws {
+        let url = try makeSilentAudioFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        for pause in [false, true] {
+            let model = PlayerViewModel()
+            defer { model.teardown() }
+            model.handle(.interfaceActivated)
+            model.handle(.interfaceDidAppear)
+            let item = AVPlayerItem(url: url)
+            model.installPreparedPlayback(EnginePreparation(item: item, logSummary: [:], totalElapsedMs: 0,
+                                                           release: {}, exportDiagnostics: { _ in nil }))
+            let player = try XCTUnwrap(model.player)
+            player.isMuted = true
+            XCTAssertFalse(player.allowsExternalPlayback)
+            XCTAssertEqual(player.rate, 0)
+            if pause { model.handle(.playbackIntentChanged(.pause)) }
+            let ready = expectation(description: "AVPlayerItem inspection finished")
+            let observation = model.$isVideoReady.filter { $0 }.first().sink { _ in ready.fulfill() }
+            defer { observation.cancel() }
+            await fulfillment(of: [ready], timeout: 5)
+            XCTAssertFalse(model.isPreparingInitialItem)
+            XCTAssertTrue(player.allowsExternalPlayback)
+            XCTAssertEqual(player.rate, pause ? 0 : 1)
+            model.prepareForStackBackground()
+            XCTAssertFalse(player.allowsExternalPlayback)
+            XCTAssertEqual(player.rate, 0)
+            model.handle(.interfaceActivated)
+            XCTAssertTrue(player.allowsExternalPlayback)
+            XCTAssertEqual(player.rate, pause ? 0 : 1)
         }
     }
 

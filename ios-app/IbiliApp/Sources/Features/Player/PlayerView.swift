@@ -450,7 +450,7 @@ struct PlayerView: View {
     private var playbackSurface: some View {
         ZStack {
             Color.black
-            if let p = vm.player {
+            if let p = vm.player, !vm.isPreparingInitialItem {
                 PlayerContainer(
                     player: p,
                     pictureInPicture: vm.pictureInPicture,
@@ -489,7 +489,7 @@ struct PlayerView: View {
                     Color.black.opacity(0.85)
                     ProgressView().tint(.white)
                 }
-            } else if vm.isLoading {
+            } else if vm.isLoading || vm.isPreparingInitialItem {
                 ProgressView().tint(.white)
             }
             if let err = vm.errorText {

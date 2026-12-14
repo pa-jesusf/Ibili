@@ -113,6 +113,11 @@ final class PlayerRuntimeCoordinator: ObservableObject {
         }
         let staleSessions = viewModels.filter { !retainedIDs.contains($0.key) }
         for (routeID, viewModel) in staleSessions {
+            // An item can become ready during the dismissal grace period.
+            // Withdraw focus now so a popped page cannot start a new cast.
+            if viewModel.isLoading || viewModel.isPreparingInitialItem {
+                viewModel.prepareForStackBackground()
+            }
             scheduleTeardown(for: routeID, viewModel: viewModel)
         }
     }

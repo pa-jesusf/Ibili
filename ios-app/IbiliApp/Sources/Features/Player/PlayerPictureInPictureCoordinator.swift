@@ -89,7 +89,7 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
         if !state.isRetainingSession { releaseNativeSource() }
     }
 
-    func observePlaybackRoute(of player: AVPlayer) {
+    func observePlaybackRoute(of player: AVPlayer, continuingCast: Bool = false) {
         guard observedPlayer !== player else { return }
         reset(replaced: true)
         observedPlayer = player
@@ -104,9 +104,9 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
                 ])
             }
         }
-        // Seed once. Toolbar, navigation and audio-route events reuse this
-        // snapshot instead of synchronously querying the playback service.
-        let external = player.isExternalPlaybackActive
+        // A fresh player cannot own a route during item inspection. Avoid
+        // asking the media service synchronously while it prepares the item.
+        let external = continuingCast || (player.allowsExternalPlayback && player.isExternalPlaybackActive)
         if isCasting != external { isCasting = external }
         screenObservation = NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)
             .merge(with: NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification))

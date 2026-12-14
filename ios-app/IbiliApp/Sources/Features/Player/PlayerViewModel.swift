@@ -144,13 +144,21 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var pausedForDetailCollapseConfirmationWork: DispatchWorkItem?
     private var isClosing = false
     private var dismissedIntoPictureInPicture = false
+    private var transferringCast = false
+    // Keep a new AVKit surface away from a player while the media service
+    // inspects its initial item. In-place quality changes keep the surface.
+    private weak var pendingStartItem: AVPlayerItem?
+    var isPreparingInitialItem: Bool { pendingStartItem != nil }
     private var dismissalFadeTask: Task<Void, Never>?
     private var audioVolumeRampTask: Task<Void, Never>?
     private var foregroundRecoveryTask: Task<Void, Never>?
 
     init(sessionID: PlayerSessionID = PlayerSessionID(), initialPlayer: AVPlayer? = nil) {
         self.sessionID = sessionID
-        if let initialPlayer { setPlayer(initialPlayer) }
+        if let initialPlayer {
+            configureExternalPlayback(for: initialPlayer)
+            setPlayer(initialPlayer)
+        }
         // Only content availability belongs to the page's toolbar. Skip
         // notices and their countdown remain observed inside the AVKit badge.
         sponsorAvailabilitySubscription = sponsorBlock.$segments
@@ -623,7 +631,12 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         switch event {
         case .interfaceActivated, .interfaceDeactivated, .interfaceDidAppear,
              .pictureInPictureTransition, .playbackIntentChanged:
+            // Pause the outgoing item before withdrawing AirPlay. On return
+            // restore eligibility before applying the preserved play intent.
+            let ownsRoute = shouldOwnExternalPlayback
+            if ownsRoute { setExternalPlaybackAllowed(true) }
             applyPlaybackIntent()
+            if !ownsRoute { setExternalPlaybackAllowed(false) }
             PlayerNowPlayingCoordinator.shared.refresh(for: self)
         case .systemTransitionChanged(let isActive):
             if !isActive {
@@ -995,8 +1008,22 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                                          automatic: cdnSelection == MediaCDNService.auto.rawValue)
     }
 
+    private var shouldOwnExternalPlayback: Bool {
+        !isClosing && behaviorState.hasPlaybackFocus && behaviorState.isInterfacePresentingPlayer
+            && PlayerPlaybackCoordinator.shared.ownsPlayback(self)
+    }
+
+    private func setExternalPlaybackAllowed(_ allowed: Bool) {
+        guard !transferringCast, let player, !allowed || pendingStartItem == nil,
+              player.allowsExternalPlayback != allowed else { return }
+        AppLog.debug("player", "更新播放器外部播放权限", metadata: [
+            "sessionID": sessionID.uuidString, "allowed": String(allowed),
+            "casting": String(pictureInPicture.isCasting)
+        ])
+        player.allowsExternalPlayback = allowed
+    }
+
     private func configureExternalPlayback(for player: AVPlayer) {
-        if !player.allowsExternalPlayback { player.allowsExternalPlayback = true }
         // Honor the route the user chose. Keep native video AirPlay available,
         // but do not turn Control Center screen mirroring into remote decoding.
         if player.usesExternalPlaybackWhileExternalScreenIsActive {
@@ -1104,7 +1131,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private func switchTrack(video qn: Int64, audio audioQn: Int64, changingAudio: Bool) async {
         guard !isClosing, !interactiveVideo.isTransitioning, let player else { return }
         let generation = loadGeneration
-        let resumeAt = player.currentTime()
+        let replacingInitialItem = isPreparingInitialItem
+        let resumeAt = replacingInitialItem ? currentPlaybackTimeForRecovery() : player.currentTime()
         let label = changingAudio ? "音质" : "清晰度"
         let log = ["aid": String(aid), "cid": String(cid), "qn": String(qn), "audioQn": String(audioQn)]
         AppLog.info("player", "开始切换\(label)", metadata: log)
@@ -1158,10 +1186,13 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             stopHeartbeat()
             activePreparation = prep
             rememberActivePlayURL(info)
+            if replacingInitialItem { pendingStartItem = prep.item }
             observeItemStatus(prep.item, generation: generation)
             player.replaceCurrentItem(with: prep.item)
             observePlaybackCompletion(for: player)
-            await player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero)
+            if !replacingInitialItem {
+                await player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
             guard isCurrentLoad(generation, aid: aid, cid: cid),
                   self.player === player, player.currentItem === prep.item else { return }
             applyPlaybackIntent(to: player)
@@ -1261,7 +1292,10 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         clearPlaybackCompletionObserver()
         PlayerPlaybackCoordinator.shared.unregister(self)
         PlayerNowPlayingCoordinator.shared.unregister(self)
-        fadeOutAndPauseForDismissal()
+        if !transferringCast {
+            fadeOutAndPauseForDismissal()
+            setExternalPlaybackAllowed(false)
+        }
         PlayerNowPlayingCoordinator.shared.refresh(for: self)
     }
 
@@ -1286,6 +1320,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         sponsorBindingTask?.cancel()
         sponsorBlock.detach()
         itemStatusObservation = nil
+        pendingStartItem = nil
         guard let player else { return }
         MediaNetwork.shared.waiting(sessionID, false)
         playerTimeControlObservation?.invalidate()
@@ -1308,32 +1343,51 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             && behaviorState.pictureInPictureIsActive && pictureInPicture.canHandOffCastPlayer && player != nil
     }
 
-    func handOffCastPlayer(replacingWith item: AVPlayerItem) -> AVPlayer? {
+    func handOffCastPlayer(to destination: PlayerViewModel, replacingWith item: AVPlayerItem) -> AVPlayer? {
         guard canHandOffCastPlayer, let player else { return nil }
+        transferringCast = true
+        defer { transferringCast = false }
         AppLog.debug("player", "交接已退出页面的投屏播放器", metadata: ["sessionID": sessionID.uuidString])
         pictureInPicture.stopForReplacement()
         // Retire progress, time observers, rate changes and pending callbacks
         // before changing the item. Late teardown must see no transport.
         prepareForDismissal()
         setPlayer(nil)
+        // Install the successor's observer before replacement. This carries
+        // over the known route without a synchronous query and catches a
+        // disconnect during replacement. Never pause the outgoing receiver.
+        destination.pictureInPicture.observePlaybackRoute(of: player, continuingCast: true)
         player.replaceCurrentItem(with: item)
         activePreparation?.release()
         activePreparation = nil
         return player
     }
 
+    // AVPlayer(playerItem:) starts inspecting an AirPlay-eligible item before
+    // we can apply our route policy. Attach only after opting out. The new
+    // session can claim the receiver once its item is ready and still focused.
+    private func makePreparingPlayer(for item: AVPlayerItem) -> AVPlayer {
+        let transport = AVPlayer()
+        transport.allowsExternalPlayback = false
+        configureExternalPlayback(for: transport)
+        transport.replaceCurrentItem(with: item)
+        return transport
+    }
+
     /// Both local cache hits and online playback go through the same handoff.
-    /// Keep AVPlayer's default stall prevention for HLS startup.
     func installPreparedPlayback(_ prep: EnginePreparation) {
+        AppLog.debug("player", "开始挂载播放源", metadata: ["sessionID": sessionID.uuidString])
         let transport: AVPlayer
         if behaviorState.interfaceIsActive,
            let receiver = PlayerPlaybackCoordinator.shared.takeDetachedCastPlayer(for: self, replacingWith: prep.item) {
             transport = receiver
-            if transport.defaultRate != 1 { transport.defaultRate = 1 }
+            transport.setUserPlaybackRate(1)
             AppLog.debug("player", "新视频接管投屏播放器", metadata: ["sessionID": sessionID.uuidString])
         } else {
-            transport = AVPlayer(playerItem: prep.item)
+            transport = makePreparingPlayer(for: prep.item)
         }
+        if isVideoReady { isVideoReady = false }
+        pendingStartItem = prep.item
         activePreparation = prep
         observeItemStatus(prep.item, generation: loadGeneration)
         setPlayer(transport)
@@ -1341,7 +1395,10 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     private func setPlayer(_ newPlayer: AVPlayer?) {
-        if newPlayer == nil { pictureInPicture.reset() }
+        if newPlayer == nil {
+            pendingStartItem = nil
+            pictureInPicture.reset()
+        }
         sponsorBindingTask?.cancel()
         sponsorBlock.detach()
         audioVolumeRampTask?.cancel()
@@ -1359,10 +1416,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         } else {
             isPlaybackCompleted = false
         }
-        if let newPlayer {
-            configureExternalPlayback(for: newPlayer)
-            pictureInPicture.observePlaybackRoute(of: newPlayer)
-        }
+        if let newPlayer { pictureInPicture.observePlaybackRoute(of: newPlayer) }
         player = newPlayer
         updatePausedForDetailCollapse(from: newPlayer)
         if let newPlayer {
@@ -1472,6 +1526,9 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private func handleObservedPlaybackState(_ status: AVPlayer.TimeControlStatus,
                                             observedPlayer: AVPlayer? = nil) {
         guard !isClosing, !settlingCompletion else { return }
+        // Route changes can deliver several transient pauses during inspection.
+        // Only explicit user commands can change intent before the first start.
+        if isPreparingInitialItem { return }
         MediaNetwork.shared.waiting(sessionID, !isCurrentSourceOffline && status == .waitingToPlayAtSpecifiedRate)
         if status == .waitingToPlayAtSpecifiedRate {
             if waitStart == nil { waitStart = CACurrentMediaTime() }
@@ -1613,7 +1670,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     private func applyPlaybackIntent(to targetPlayer: AVPlayer? = nil) {
-        guard !isClosing else { return }
+        guard !isClosing, !transferringCast else { return }
         PlayerAudioSessionCoordinator.shared.setSessionNeeded(shouldHoldAudioSession, by: self)
         guard let targetPlayer = targetPlayer ?? player else { return }
         if interactiveVideo.isBlocking {
@@ -1626,6 +1683,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         }
         switch behaviorState.desiredPlaybackCommand(rate: desiredPlaybackRate) {
         case .play(let rate):
+            guard !isPreparingInitialItem else { return }
             guard targetPlayer.timeControlStatus == .paused || targetPlayer.rate == 0 else { return }
             AppLog.debug("player", "向 AVPlayer 下发播放命令", metadata: playbackDebugMetadata(for: targetPlayer, extra: [
                 "command": "play",
@@ -1850,8 +1908,19 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                     self.observeDuration(of: item)
                     self.isPlaybackCompleted = false
                     guard await self.applyPendingResume(to: player, item: item, generation: generation) else { return }
+                    let starting = self.pendingStartItem === item
+                    if starting {
+                        self.pendingStartItem = nil
+                        self.setExternalPlaybackAllowed(self.shouldOwnExternalPlayback)
+                    }
                     self.isVideoReady = true
                     self.configureInteractiveVideo()
+                    if starting {
+                        self.applyPlaybackIntent(to: player)
+                        AppLog.debug("player", "初始播放源就绪", metadata: [
+                            "sessionID": self.sessionID.uuidString, "foreground": String(self.shouldOwnExternalPlayback)
+                        ])
+                    }
                     self.configureSponsorBlock()
                     self.updatePausedForDetailCollapse()
                     self.startHeartbeatIfNeeded()
@@ -2258,7 +2327,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             endTemporarySpeedBoost(on: previousPlayer)
             clearPlaybackCompletionObserver()
             previousPlayer.replaceCurrentItem(with: nil)
-            let targetPlayer = AVPlayer(playerItem: prep.item)
+            pendingStartItem = prep.item
+            let targetPlayer = makePreparingPlayer(for: prep.item)
             targetPlayer.defaultRate = playbackRate
 
             activePreparation = prep
