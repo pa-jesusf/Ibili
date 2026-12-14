@@ -11,6 +11,9 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
     @Published private(set) var isCasting = false
     @Published private(set) var isMirroring = false
     var isFloating: Bool { state.mode == .floating }
+    var canHandOffCastPlayer: Bool {
+        isCasting && isFloating && !state.isStopping && pendingRestore == nil && source.superview == nil
+    }
     private var automatic = PlayerAutoPiPSettings()
     // A receiver owns the video during AirPlay. Its controls need the player,
     // not a second render target or an idle AVKit PiP controller.

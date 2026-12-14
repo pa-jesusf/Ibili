@@ -35,6 +35,18 @@ final class PlayerPlaybackCoordinator {
         }
     }
 
+    /// Only transfer a receiver after the next source has been prepared.
+    /// An ordinary stacked page must keep its player for back navigation.
+    func takeDetachedCastPlayer(for destination: PlayerViewModel, replacingWith item: AVPlayerItem) -> AVPlayer? {
+        guard let previous = active, previous !== destination, previous.canHandOffCastPlayer,
+              destination.player == nil,
+              PlayerRuntimeCoordinator.shared.isForeground(routeID: destination.currentSessionID) else { return nil }
+        // stopForReplacement synchronously updates the navigation hierarchy.
+        // Give focus to the destination before allowing that callback to run.
+        active = destination
+        return previous.handOffCastPlayer(replacingWith: item)
+    }
+
     func unregister(_ viewModel: PlayerViewModel) {
         if active === viewModel {
             active = nil
@@ -59,7 +71,7 @@ final class PlayerAudioSessionCoordinator {
     private static let releaseGraceSeconds: TimeInterval = 0.75
 
     private var activeOwners: Set<ObjectIdentifier> = []
-    private var playerHandoffDepth = 0
+    private var handoffPending = false
     private var sessionIsActive = false
     private let sessionQueue = DispatchQueue(label: "ibili.player.audio-session", qos: .userInitiated)
     private var pendingHandoffEndWorkItem: DispatchWorkItem?
@@ -69,7 +81,8 @@ final class PlayerAudioSessionCoordinator {
         pendingHandoffEndWorkItem?.cancel()
         pendingHandoffEndWorkItem = nil
         cancelPendingDeactivation()
-        playerHandoffDepth += 1
+        // All rapid transitions share one rescheduled end callback.
+        handoffPending = true
         reconcileSessionState()
     }
 
@@ -85,7 +98,7 @@ final class PlayerAudioSessionCoordinator {
     }
 
     func endPlayerHandoff() {
-        playerHandoffDepth = max(0, playerHandoffDepth - 1)
+        handoffPending = false
         reconcileSessionState()
     }
 
@@ -94,10 +107,10 @@ final class PlayerAudioSessionCoordinator {
         if needed {
             cancelPendingDeactivation()
             _ = activeOwners.insert(ownerID).inserted
-            if playerHandoffDepth > 0 {
+            if handoffPending {
                 pendingHandoffEndWorkItem?.cancel()
                 pendingHandoffEndWorkItem = nil
-                playerHandoffDepth = 0
+                handoffPending = false
             }
         } else {
             _ = activeOwners.remove(ownerID)
@@ -106,7 +119,7 @@ final class PlayerAudioSessionCoordinator {
     }
 
     private func reconcileSessionState() {
-        let shouldKeepSessionActive = !activeOwners.isEmpty || playerHandoffDepth > 0
+        let shouldKeepSessionActive = !activeOwners.isEmpty || handoffPending
         if shouldKeepSessionActive {
             cancelPendingDeactivation()
             guard !sessionIsActive else { return }
@@ -127,7 +140,7 @@ final class PlayerAudioSessionCoordinator {
             guard let self else { return }
             self.pendingDeactivationWorkItem = nil
             guard self.activeOwners.isEmpty,
-                  self.playerHandoffDepth == 0,
+                  !self.handoffPending,
                   self.sessionIsActive else {
                 self.reconcileSessionState()
                 return

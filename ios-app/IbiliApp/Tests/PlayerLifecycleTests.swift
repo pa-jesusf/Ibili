@@ -146,6 +146,83 @@ final class PlayerLifecycleTests: XCTestCase {
         pip.detach(from: host)
     }
 
+    func testCastHandoffWaitsForSourceAndRetiredSessionCannotStopNewVideo() throws {
+        let runtime = PlayerRuntimeCoordinator.shared
+        let route = DeepLinkRouter.PlayerRoute(item: DeepLinkRouter.makeShell(aid: 11, bvid: "BV11"))
+        let oldItem = AVPlayerItem(asset: AVMutableComposition())
+        let receiver = LifecyclePlayer(playerItem: oldItem)
+        receiver.casting = true
+        let previous = PlayerViewModel(initialPlayer: receiver)
+        let next = runtime.viewModel(for: route.id)
+        defer {
+            previous.teardown()
+            next.teardown()
+            runtime.retainSessions(root: nil, stack: [], foregroundRouteID: nil)
+        }
+        previous.handle(.interfaceActivated)
+        previous.handle(.interfaceDidAppear)
+        let pip = previous.pictureInPicture
+        var transitions: [PlayerPictureInPictureTransition] = []
+        pip.onTransition = { [weak previous] transition in
+            transitions.append(transition)
+            previous?.handle(.pictureInPictureTransition(transition))
+            if !transition.isActive {
+                runtime.retainSessions(root: route, stack: [], foregroundRouteID: route.id)
+            }
+        }
+        let host = PlayerInlineHostController()
+        host.loadViewIfNeeded()
+        pip.attach(player: receiver, in: host, overlay: try XCTUnwrap(host.playback.contentOverlayView), ownerID: UUID())
+        pip.startFloatingIfEnabled()
+        previous.prepareForStackBackground()
+        pip.detach(from: host)
+        XCTAssertFalse(previous.canHandOffCastPlayer, "A page still in the stack owns its player")
+        previous.prepareForDismissal()
+        runtime.retainSessions(root: route, stack: [], foregroundRouteID: route.id)
+        XCTAssertTrue(previous.canHandOffCastPlayer)
+        XCTAssertTrue(previous.player === receiver)
+        XCTAssertTrue(receiver.currentItem === oldItem)
+        XCTAssertGreaterThan(receiver.rate, 0)
+        XCTAssertNil(next.player)
+
+        let newItem = AVPlayerItem(asset: AVMutableComposition())
+        next.installPreparedPlayback(EnginePreparation(item: newItem, logSummary: [:], totalElapsedMs: 0,
+                                                       release: {}, exportDiagnostics: { _ in nil }))
+        XCTAssertTrue(next.player === receiver)
+        XCTAssertNil(previous.player)
+        XCTAssertEqual(transitions, [.started, .stopped(.replaced)])
+        XCTAssertEqual(receiver.pauseCount, 1)
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: oldItem)
+        previous.teardown()
+        XCTAssertTrue(receiver.currentItem === newItem)
+        XCTAssertGreaterThan(receiver.rate, 0)
+        XCTAssertEqual(receiver.pauseCount, 1)
+        XCTAssertEqual(next.playbackCompletionSignal, 0)
+    }
+
+    func testClosedCastSkipsDismissalFadeAndDuplicatePauses() throws {
+        let receiver = LifecyclePlayer()
+        receiver.casting = true
+        let previous = PlayerViewModel(initialPlayer: receiver)
+        let pip = previous.pictureInPicture
+        pip.onTransition = { [weak previous] in previous?.handle(.pictureInPictureTransition($0)) }
+        previous.handle(.interfaceActivated)
+        previous.handle(.interfaceDidAppear)
+        let host = PlayerInlineHostController()
+        host.loadViewIfNeeded()
+        pip.attach(player: receiver, in: host, overlay: try XCTUnwrap(host.playback.contentOverlayView), ownerID: UUID())
+        pip.startFloatingIfEnabled()
+        previous.prepareForDismissal()
+        pip.detach(from: host)
+        let volume = receiver.volume
+        pip.closeFloating()
+        previous.prepareForDismissal()
+        previous.teardown()
+        XCTAssertEqual(receiver.volume, volume)
+        XCTAssertEqual(receiver.pauseCount, 1)
+        XCTAssertEqual(receiver.rate, 0)
+    }
+
     func testMinimizingAStackOfPlayersDoesNotRevealAnotherPlayer() {
         let router = DeepLinkRouter()
         router.open(DeepLinkRouter.makeShell(aid: 35, bvid: "BV35"))
@@ -360,7 +437,11 @@ private final class LifecyclePlayer: AVPlayer {
     }
     override var timeControlStatus: AVPlayer.TimeControlStatus { storedStatus }
     override func playImmediately(atRate rate: Float) { setPlaybackRate(rate) }
-    override func pause() { setPlaybackRate(0) }
+    private(set) var pauseCount = 0
+    override func pause() {
+        pauseCount += 1
+        setPlaybackRate(0)
+    }
     override func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime,
                        completionHandler: @escaping (Bool) -> Void) {
         seekCompletion = completionHandler

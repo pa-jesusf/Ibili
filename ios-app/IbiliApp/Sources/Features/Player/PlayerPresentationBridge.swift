@@ -162,9 +162,13 @@ struct PlayerContainer: UIViewControllerRepresentable {
         let host = PlayerInlineHostController()
         host.loadViewIfNeeded()
         let vc = host.playback
+        // Configure AVKit before it sees a live receiver. Attaching first
+        // briefly lets it claim system PiP and Now Playing during a handoff.
+        vc.allowsPictureInPicturePlayback = false
+        vc.canStartPictureInPictureAutomaticallyFromInline = false
+        vc.updatesNowPlayingInfoCenter = false
         vc.player = player
         vc.title = title
-        vc.updatesNowPlayingInfoCenter = false
         context.coordinator.assignedPlayerID = ObjectIdentifier(player)
         context.coordinator.observePresentationSize(of: player)
         context.coordinator.observeDisplay(vc)
@@ -172,11 +176,6 @@ struct PlayerContainer: UIViewControllerRepresentable {
         DispatchQueue.main.async {
             onCreated(vc)
         }
-        // A single public AVPictureInPictureController owns both automatic
-        // and toolbar PiP. AVPlayerViewController keeps native controls and
-        // fullscreen; do not create a competing, inaccessible PiP controller.
-        vc.allowsPictureInPicturePlayback = false
-        vc.canStartPictureInPictureAutomaticallyFromInline = false
         vc.entersFullScreenWhenPlaybackBegins = false
         vc.exitsFullScreenWhenPlaybackEnds = false
         vc.videoGravity = .resizeAspect
