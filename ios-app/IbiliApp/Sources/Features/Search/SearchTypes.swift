@@ -9,6 +9,15 @@ struct SearchFilterSelection: Equatable {
     var userKind: SearchUserKind = .all
     var articleOrder: SearchArticleOrder = .totalrank
     var articleZone: SearchArticleZone = .all
+
+    func isActive(for type: SearchResultType) -> Bool {
+        switch type {
+        case .video: return category != nil || order != .totalrank || duration != .any
+        case .user: return userOrder != .defaultOrder || userKind != .all
+        case .article: return articleOrder != .totalrank || articleZone != .all
+        case .live, .bangumi, .movie: return false
+        }
+    }
 }
 
 /// Search result type tabs above the result grid. Mirrors PiliPlus

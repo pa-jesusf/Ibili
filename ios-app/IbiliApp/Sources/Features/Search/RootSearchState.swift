@@ -1,52 +1,44 @@
-import Combine
-import Foundation
-
 enum RootSearchPhase: Equatable {
     case inactive
     case editing
     case results
+    case restoringQuery
 }
 
 enum RootSearchEvent: Equatable {
     case presentationChanged(Bool)
     case submitted
     case queryCleared
+    case queryRestored
 }
 
 struct RootSearchState: Equatable {
+    let collapseOnSubmit: Bool
     private(set) var phase: RootSearchPhase = .inactive
 
+    init(collapseOnSubmit: Bool = false) {
+        self.collapseOnSubmit = collapseOnSubmit
+    }
+
     var isPresented: Bool {
-        phase != .inactive
+        phase == .editing || phase == .results
     }
 
     mutating func send(_ event: RootSearchEvent) {
         switch event {
-        case .presentationChanged(true):
-            if phase == .inactive {
-                phase = .editing
-            }
-        case .presentationChanged(false):
-            phase = .inactive
+        case .presentationChanged(let presented):
+            // SwiftUI echoes the requested dismissal after clearing the text.
+            guard isPresented != presented else { return }
+            phase = presented ? .editing : .inactive
         case .submitted:
-            guard phase != .inactive else { return }
-            phase = .results
+            guard isPresented else { return }
+            phase = collapseOnSubmit ? .restoringQuery : .results
         case .queryCleared:
-            guard phase != .inactive else { return }
+            guard isPresented else { return }
             phase = .editing
+        case .queryRestored:
+            guard phase == .restoringQuery else { return }
+            phase = .inactive
         }
-    }
-}
-
-@MainActor
-final class RootSearchCoordinator: ObservableObject {
-    @Published private(set) var state = RootSearchState()
-
-    var isPresented: Bool {
-        state.isPresented
-    }
-
-    func send(_ event: RootSearchEvent) {
-        state.send(event)
     }
 }

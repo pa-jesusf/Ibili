@@ -23,12 +23,7 @@ struct SearchFiltersSheet: View {
                     userFilters
                 case .article:
                     articleFilters
-                case .live:
-                    Section {
-                        Text("上游直播搜索没有额外筛选项")
-                            .foregroundStyle(IbiliTheme.textSecondary)
-                    }
-                case .bangumi, .movie:
+                case .live, .bangumi, .movie:
                     EmptyView()
                 }
             }
@@ -62,17 +57,12 @@ struct SearchFiltersSheet: View {
             .labelsHidden()
         }
 
-        Section("时长") {
+        Section {
             Picker("时长", selection: $selection.duration) {
-                ForEach(SearchDuration.allCases) { d in
-                    Text(d.label).tag(d)
+                ForEach(SearchDuration.allCases) { duration in
+                    Text(duration.label).tag(duration)
                 }
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        }
-
-        Section("分区") {
             Picker("分区", selection: $selection.category) {
                 Text("全部分区").tag(nil as SearchCategory?)
                 ForEach(SearchCategories.all) { category in
@@ -86,7 +76,7 @@ struct SearchFiltersSheet: View {
 
     @ViewBuilder
     private var userFilters: some View {
-        Section("用户粉丝数及等级排序顺序") {
+        Section("排序方式") {
             Picker("排序", selection: $selection.userOrder) {
                 ForEach(SearchUserOrder.allCases) { order in
                     Text(order.label).tag(order)

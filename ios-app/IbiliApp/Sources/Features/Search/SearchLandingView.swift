@@ -5,39 +5,35 @@ import SwiftUI
 /// `分区` grid. Tapping any item triggers a fresh search through the
 /// shared view model.
 struct SearchLandingView: View {
-    @ObservedObject var vm: SearchViewModel
     @ObservedObject var history: SearchHistoryStore
-    /// Hook injected by `SearchView` so taps on a chip can dismiss
-    /// the system search field while submitting.
-    var onSubmit: (String, SearchCategory?) -> Void
+    let onSubmit: (String, SearchCategory?) -> Void
     @State private var isClearHistoryConfirmationPresented = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @ScaledMetric(relativeTo: .body) private var categoryWidth: CGFloat = 136
 
     var body: some View {
-        GeometryReader { proxy in
-            let contentWidth = max(0, proxy.size.width - 32)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    if !history.entries.isEmpty {
-                        historySection
-                    }
-                    categoriesSection
-                    Spacer(minLength: 8)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                if !history.entries.isEmpty {
+                    historySection
                 }
-                .frame(width: contentWidth, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 32)
+                categoriesSection
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .frame(maxWidth: 920, alignment: .leading)
+            .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 18)
+            .padding(.top, 16)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity)
         }
-        .background(IbiliTheme.background)
+        .scrollDismissesKeyboard(.interactively)
+        .overlay { NavigationTopFade() }
     }
 
     // MARK: - History
 
     private var historySection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            IbiliSectionHeader(title: "搜索历史", systemImage: "clock") {
+            IbiliSectionHeader(title: "最近搜索") {
                 Button("清空") { isClearHistoryConfirmationPresented = true }
                     .font(.subheadline)
                     .foregroundStyle(IbiliTheme.accent)
@@ -70,13 +66,10 @@ struct SearchLandingView: View {
 
     private var categoriesSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            IbiliSectionHeader(title: "分区", systemImage: "square.grid.2x2.fill")
+            IbiliSectionHeader(title: "浏览分区")
             LazyVGrid(
-                columns: Array(
-                    repeating: GridItem(.flexible(), spacing: 10, alignment: .leading),
-                    count: 2
-                ),
-                spacing: 10
+                columns: [GridItem(.adaptive(minimum: min(categoryWidth, 260)), spacing: 12)],
+                spacing: 12
             ) {
                 ForEach(SearchCategories.all) { cat in
                     Button {
@@ -93,16 +86,16 @@ struct SearchLandingView: View {
     private func categoryCell(_ cat: SearchCategory) -> some View {
         HStack(spacing: 10) {
             Image(systemName: cat.systemImage)
-                .imageScale(.medium)
+                .font(.body.weight(.medium))
                 .foregroundStyle(IbiliTheme.accent)
                 .frame(width: 22)
             Text(cat.name)
-                .font(.subheadline.weight(.medium))
+                .font(.body.weight(.medium))
                 .foregroundStyle(IbiliTheme.textPrimary)
             Spacer()
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 14)
         .background(IbiliTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
     }

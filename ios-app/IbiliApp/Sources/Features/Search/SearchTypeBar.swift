@@ -1,47 +1,80 @@
 import SwiftUI
 
-/// Horizontal scrolling row of result-type filter chips, e.g.
-/// `视频 / 番剧 / 影视 / 用户 / 直播 / 专栏`. Bound to
-/// `SearchViewModel.selectedType`.
+/// Keep the filter target fixed while the type labels scroll on narrow windows.
 struct SearchTypeBar: View {
     @ObservedObject var vm: SearchViewModel
     let onShowFilters: () -> Void
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selection
 
     var body: some View {
         HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(SearchResultType.allCases) { type in
-                        Button {
-                            vm.selectedType = type
-                        } label: {
-                            IbiliPill(
-                                title: type.label,
-                                style: vm.selectedType == type ? .selected : .neutral,
-                                horizontalPadding: 12,
-                                verticalPadding: 6
-                            )
-                            .opacity(type.isImplemented ? 1.0 : 0.55)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: horizontalSizeClass == .regular ? 12 : 2) {
+                        ForEach(SearchResultType.allCases) { type in
+                            typeButton(type).id(type)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(!type.isImplemented)
+                    }
+                    .padding(.horizontal, 8)
+                }
+                .onChange(of: vm.selectedType) { type in
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                        proxy.scrollTo(type, anchor: .center)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+            }
+            if horizontalSizeClass == .regular, !dynamicTypeSize.isAccessibilitySize, vm.totalResults > 0 {
+                Text("约 \(BiliFormat.compactCount(vm.totalResults)) 个结果")
+                    .font(.footnote)
+                    .foregroundStyle(IbiliTheme.textSecondary)
+                    .lineLimit(1)
+                    .padding(.trailing, vm.selectedType.hasFilters ? 0 : 16)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             if vm.selectedType.hasFilters {
+                let active = vm.filterSelection.isActive(for: vm.selectedType)
                 Button(action: onShowFilters) {
-                    Label("筛选", systemImage: "line.3.horizontal.decrease")
-                        .font(.subheadline)
+                    Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.title2)
+                        .foregroundStyle(active ? IbiliTheme.accent : IbiliTheme.textPrimary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .tint(IbiliTheme.accent)
+                .buttonStyle(.plain)
+                .padding(.trailing, 6)
                 .accessibilityLabel("筛选与排序")
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.trailing, 12)
+                .accessibilityValue(active ? "已筛选" : "未筛选")
             }
         }
+    }
+
+    private func typeButton(_ type: SearchResultType) -> some View {
+        let selected = type == vm.selectedType
+        return Button {
+            vm.selectedType = type
+        } label: {
+            Text(type.label)
+                .font(.callout.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? IbiliTheme.accent : IbiliTheme.textPrimary)
+                .lineLimit(1)
+                .padding(.horizontal, 7)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .overlay(alignment: .bottom) {
+                    if selected {
+                        Capsule()
+                            .fill(IbiliTheme.accent)
+                            .frame(width: 20, height: 3)
+                            .matchedGeometryEffect(id: "type", in: selection)
+                            .padding(.bottom, 2)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: vm.selectedType)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

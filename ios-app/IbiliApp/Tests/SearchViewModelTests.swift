@@ -60,6 +60,18 @@ final class SearchViewModelTests: XCTestCase {
         XCTAssertFalse(vm.hasActiveSubmittedQuery)
     }
 
+    func testFilterIndicatorIgnoresOtherResultTypes() {
+        let video = SearchFilterSelection(category: SearchCategories.all.first)
+        let user = SearchFilterSelection(userKind: .up)
+        let article = SearchFilterSelection(articleOrder: .click)
+        for type in SearchResultType.allCases {
+            XCTAssertFalse(SearchFilterSelection().isActive(for: type))
+            XCTAssertEqual(video.isActive(for: type), type == .video)
+            XCTAssertEqual(user.isActive(for: type), type == .user)
+            XCTAssertEqual(article.isActive(for: type), type == .article)
+        }
+    }
+
     func testResultColumnsFollowTypeAndDestinationWidth() {
         XCTAssertEqual(SearchResultType.user.columnCount(width: 1024, preferredColumns: 4, columnLimit: nil), 2)
         XCTAssertEqual(SearchResultType.user.columnCount(width: 518, preferredColumns: 4, columnLimit: 2), 1)
@@ -105,7 +117,36 @@ final class RootSearchStateTests: XCTestCase {
         XCTAssertTrue(state.isPresented)
     }
 
-    func testSystemDismissIsTheOnlyEventThatEndsSearchSession() {
+    func testTabletSubmissionReleasesTabsWhileNativeFieldClearsItself() {
+        var state = RootSearchState(collapseOnSubmit: true)
+        state.send(.presentationChanged(true))
+        state.send(.submitted)
+        state.send(.presentationChanged(false))
+
+        XCTAssertFalse(state.isPresented)
+        XCTAssertEqual(state.phase, .restoringQuery)
+        state.send(.queryRestored)
+        XCTAssertEqual(state.phase, .inactive)
+    }
+
+    func testNewEditTakesPriorityOverPendingQueryRestoration() {
+        var state = RootSearchState(collapseOnSubmit: true)
+        state.send(.presentationChanged(true))
+        state.send(.submitted)
+        state.send(.presentationChanged(true))
+        state.send(.queryRestored)
+
+        XCTAssertEqual(state.phase, .editing)
+        XCTAssertTrue(state.isPresented)
+    }
+
+    func testHistorySelectionDoesNotPresentAnInactiveSearchField() {
+        var state = RootSearchState(collapseOnSubmit: true)
+        state.send(.submitted)
+        XCTAssertEqual(state.phase, .inactive)
+    }
+
+    func testSystemDismissEndsPhoneSearchSession() {
         var state = RootSearchState()
         state.send(.presentationChanged(true))
         state.send(.submitted)

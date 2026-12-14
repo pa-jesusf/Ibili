@@ -699,13 +699,6 @@ private struct MainTabView: View {
     @State private var dynamicScope: DynamicFeedScope = .all
 
     var body: some View {
-        // On iOS 18+ we use the new `Tab(role: .search)` initializer
-        // so SwiftUI renders the search tab the way Apple Music does:
-        // a separate magnifying-glass capsule next to the rest of the
-        // tab bar that, when tapped, expands a long search field at
-        // the bottom and collapses the other tabs into a single pill.
-        // On iOS 16/17 we fall back to a plain extra `.tabItem`,
-        // which still works but doesn't get the floating split look.
         if #available(iOS 18.0, *) {
             TabView(selection: $selectedTab) {
                 Tab("首页", systemImage: "house.fill", value: MainTab.home) {
@@ -723,8 +716,7 @@ private struct MainTabView: View {
                         ProfileView()
                     }
                 }
-                Tab("搜索", systemImage: "magnifyingglass", value: MainTab.search,
-                    role: UIDevice.current.userInterfaceIdiom == .pad ? nil : .search) {
+                Tab(value: MainTab.search, role: .search) {
                     searchStack
                 }
             }
@@ -833,60 +825,87 @@ private struct SearchTabStack: View {
     let activateForRestoration: () -> Void
     @StateObject private var searchViewModel = SearchViewModel()
     @StateObject private var searchHistory = SearchHistoryStore()
-    @StateObject private var searchCoordinator = RootSearchCoordinator()
-    @State private var isSearchFiltersSheetPresented = false
+    // The iPad search field covers the tab strip while presented.
+    @State private var searchState = RootSearchState(collapseOnSubmit: UIDevice.current.userInterfaceIdiom == .pad)
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
-        if #available(iOS 18.0, *), UIDevice.current.userInterfaceIdiom != .pad {
-            stack(hostsSearchField: false)
-                .searchable(text: $searchViewModel.query, isPresented: searchPresentationBinding,
-                            prompt: "搜索视频、UP主、番剧")
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit(of: .search, submitCurrentQuery)
-                .onChange(of: searchViewModel.query) { value in
-                    searchViewModel.handleQueryTextChanged(value)
-                    if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        searchCoordinator.send(.queryCleared)
-                    }
-                }
+        searchableStack
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .onSubmit(of: .search) { submit() }
+            .onChange(of: searchViewModel.query, perform: queryChanged)
+    }
+
+    private func queryChanged(_ value: String) {
+        if value.isEmpty, searchState.phase == .restoringQuery {
+            // Wait until the native field finishes clearing itself on dismissal.
+            // Reopening the field cancels restoration and gives the next edit priority.
+            Task { @MainActor in
+                guard searchState.phase == .restoringQuery, searchViewModel.query.isEmpty else { return }
+                searchViewModel.query = searchViewModel.submittedQuery
+                searchState.send(.queryRestored)
+            }
+            return
+        }
+        searchViewModel.handleQueryTextChanged(value)
+        if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            searchState.send(.queryCleared)
+        }
+    }
+
+    @ViewBuilder
+    private var searchableStack: some View {
+        let stack = RootContentNavigationStack(
+            name: "root-search", path: $path,
+            onMediaRoutesChanged: onMediaRoutesChanged,
+            activateForRestoration: activateForRestoration
+        ) {
+            SearchView(vm: searchViewModel, history: searchHistory) { query, category in
+                submit(suggestion: query, category: category)
+            }
+        }
+        let prompt = Text("搜索视频、UP 主、番剧")
+        if #available(iOS 18.0, *) {
+            stack.searchable(text: $searchViewModel.query, isPresented: searchPresentationBinding, prompt: prompt)
+                .searchFocused($searchFocused)
+        } else if #available(iOS 17.0, *) {
+            stack.searchable(text: $searchViewModel.query, isPresented: searchPresentationBinding, prompt: prompt)
         } else {
-            stack(hostsSearchField: true)
+            stack.searchable(text: $searchViewModel.query, prompt: prompt)
         }
     }
 
-    private func stack(hostsSearchField: Bool) -> some View {
-        RootContentNavigationStack(name: "root-search", path: $path,
-                                   onMediaRoutesChanged: onMediaRoutesChanged,
-                                   activateForRestoration: activateForRestoration) {
-            SearchView(vm: searchViewModel, history: searchHistory,
-                       isFiltersSheetPresented: $isSearchFiltersSheetPresented,
-                       hostsSearchField: hostsSearchField,
-                       onSearchSubmitted: { searchCoordinator.send(.submitted) },
-                       onReturnToLanding: { searchCoordinator.send(.queryCleared) })
-        }
-    }
-
-    private func submitCurrentQuery() {
+    private func submit(suggestion: String? = nil, category: SearchCategory? = nil) {
         NavigationTrace.withUserAction("search.submit", metadata: [
-            "query": searchViewModel.query,
+            "query": suggestion ?? searchViewModel.query,
+            "category": category?.name ?? "nil",
         ]) {
-            guard searchViewModel.submit() else { return }
+            if let suggestion {
+                guard searchViewModel.submit(query: suggestion, category: category) else { return }
+            } else {
+                guard searchViewModel.submit() else { return }
+            }
             searchHistory.push(searchViewModel.submittedQuery)
-            SearchKeyboard.dismiss()
-            searchCoordinator.send(.submitted)
+            if #available(iOS 18.0, *) {
+                searchFocused = false
+            } else {
+                SearchKeyboard.dismiss()
+            }
+            searchState.send(.submitted)
         }
     }
 
     private var searchPresentationBinding: Binding<Bool> {
         Binding(
-            get: { searchCoordinator.isPresented },
+            get: { searchState.isPresented },
             set: { isPresented in
+                guard searchState.isPresented != isPresented else { return }
                 NavigationTrace.log("系统搜索呈现变化", metadata: [
                     "isPresented": String(isPresented),
-                    "phase": "\(searchCoordinator.state.phase)",
+                    "phase": "\(searchState.phase)",
                 ])
-                searchCoordinator.send(.presentationChanged(isPresented))
+                searchState.send(.presentationChanged(isPresented))
             }
         )
     }
@@ -894,7 +913,7 @@ private struct SearchTabStack: View {
 
 private struct SearchTabActivationModifier: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom != .pad {
+        if #available(iOS 26.0, *) {
             content.tabViewSearchActivation(.searchTabSelection)
         } else {
             content

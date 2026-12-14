@@ -7,6 +7,9 @@ struct SearchResultsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var router: DeepLinkRouter
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @ScaledMetric(relativeTo: .callout) private var scaledBarHeight: CGFloat = 40
+    private var barHeight: CGFloat { max(44, scaledBarHeight) }
+    @State private var isShowingFilters = false
     @State private var pageInputText: String = ""
     @State private var isPageInputPresented: Bool = false
     @State private var scrollToTopSignal = 0
@@ -33,7 +36,16 @@ struct SearchResultsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(IbiliTheme.background)
+        .background(IbiliTheme.background.ignoresSafeArea())
+        .overlay { NavigationTopFade(pinnedHeight: barHeight) }
+        .overlay(alignment: .top) {
+            SearchTypeBar(vm: vm, onShowFilters: { isShowingFilters = true })
+                .frame(height: barHeight)
+        }
+        .sheet(isPresented: $isShowingFilters) {
+            SearchFiltersSheet(vm: vm)
+        }
+        .tint(IbiliTheme.accent)
         .overlay(alignment: .bottom) {
             if let toast {
                 Text(toast)
@@ -59,13 +71,14 @@ struct SearchResultsView: View {
                 layout: .grid(
                     columns: cols,
                     horizontalInset: hPad,
-                    topInset: 8,
+                    // UIKit adjusts for the native bars. The pinned type bar
+                    // belongs to the grid so the first row is fully tappable.
+                    topInset: barHeight + 8,
                     bottomInset: 8,
                     interitemSpacing: spacing,
                     rowSpacing: 14,
                     height: .estimated(vm.selectedType == .user ? 132 : 280)
                 ),
-                header: searchResultsHeader,
                 footer: { AnyView(searchPaginationBar.padding(.horizontal, hPad).padding(.bottom, 20)) },
                 scrollToTopSignal: scrollToTopSignal,
                 prefetchThreshold: 8,
@@ -95,7 +108,7 @@ struct SearchResultsView: View {
             ) { item, width in
                 AnyView(resultCard(for: item, cardWidth: width))
             }
-            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.container, edges: [.top, .bottom])
             .modifier(ProMotionScrollHint())
         }
         .alert("跳转到页码", isPresented: $isPageInputPresented) {
@@ -269,22 +282,6 @@ struct SearchResultsView: View {
             }
         case .pgc(let pgc):
             openPgc(pgc)
-        }
-    }
-
-    private var searchResultsHeader: (() -> AnyView)? {
-        guard vm.totalResults > 0 else { return nil }
-        return {
-            AnyView(
-                HStack {
-                    Text("约 \(BiliFormat.compactCount(vm.totalResults)) 个结果")
-                        .font(.footnote)
-                        .foregroundStyle(IbiliTheme.textSecondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-            )
         }
     }
 
