@@ -9,6 +9,13 @@ enum IbiliTheme {
         }
         return UIColor(red: 0.76, green: 0.12, blue: 0.33, alpha: 1)
     }
+    // Card metadata sits on an image-tinted background. Opaque ink avoids
+    // picking up the artwork's hue and losing contrast on pale thumbnails.
+    static let cardMetadataUIColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 0.72, alpha: 1)
+            : UIColor(red: 0.29, green: 0.30, blue: 0.33, alpha: 1)
+    }
     static let accent = Color(uiColor: accentUIColor)
     static let refreshIndicatorUIColor = accentUIColor
     static let hairline = Color.primary.opacity(0.10)

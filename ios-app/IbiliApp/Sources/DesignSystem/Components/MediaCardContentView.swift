@@ -48,17 +48,17 @@ final class MediaCardContentView: UIView {
         authorLabel.lineBreakMode = .byTruncatingTail
 
         metaLabel.font = .preferredFont(forTextStyle: .caption2)
-        metaLabel.textColor = .secondaryLabel
+        metaLabel.textColor = IbiliTheme.cardMetadataUIColor
         metaLabel.numberOfLines = 1
         metaLabel.lineBreakMode = .byTruncatingTail
         metaLabel.adjustsFontSizeToFitWidth = true
         metaLabel.minimumScaleFactor = 0.9
         publicationMetaLabel.font = .preferredFont(forTextStyle: .caption2)
-        publicationMetaLabel.textColor = .secondaryLabel
+        publicationMetaLabel.textColor = IbiliTheme.cardMetadataUIColor
         publicationMetaLabel.numberOfLines = 1
         publicationMetaLabel.lineBreakMode = .byTruncatingTail
         durationBadge.backgroundColor = .clear
-        durationBadge.textColor = .secondaryLabel
+        durationBadge.textColor = IbiliTheme.cardMetadataUIColor
         durationBadge.adjustsFontSizeToFitWidth = true
         durationBadge.minimumScaleFactor = 0.85
 
@@ -71,10 +71,10 @@ final class MediaCardContentView: UIView {
         liveBadge.layer.cornerRadius = 10
         liveBadge.clipsToBounds = true
         summaryLabel.font = .preferredFont(forTextStyle: .caption1)
-        summaryLabel.textColor = .secondaryLabel
+        summaryLabel.textColor = IbiliTheme.cardMetadataUIColor
         summaryLabel.numberOfLines = 2
         secondaryMetaLabel.font = .preferredFont(forTextStyle: .caption2)
-        secondaryMetaLabel.textColor = .secondaryLabel
+        secondaryMetaLabel.textColor = IbiliTheme.cardMetadataUIColor
 
         [coverImageView, backdropImageView, durationBadge, titleLabel, authorIcon, authorLabel, metaLabel, publicationMetaLabel, menuButton, liveBadge, summaryLabel, secondaryMetaLabel].forEach {
             addSubview($0)
@@ -230,7 +230,7 @@ final class MediaCardContentView: UIView {
     private static func metaText(_ model: MediaCardRenderModel, font: UIFont,
                                  traits: UITraitCollection, compact: Bool, publicationRow: Bool = false) -> NSAttributedString {
         let text = NSMutableAttributedString()
-        let color = UIColor.secondaryLabel.resolvedColor(with: traits)
+        let color = IbiliTheme.cardMetadataUIColor.resolvedColor(with: traits)
         func append(_ value: String, symbol: String? = nil) {
             if text.length > 0 { text.append(NSAttributedString(string: compact ? "\n" : "  ·  ")) }
             if let symbol {
@@ -268,7 +268,7 @@ final class MediaCardContentView: UIView {
                 append(BiliFormat.compactCount(model.like), symbol: "hand.thumbsup")
             }
         }
-        text.addAttributes([.font: font, .foregroundColor: UIColor.secondaryLabel], range: NSRange(location: 0, length: text.length))
+        text.addAttributes([.font: font, .foregroundColor: IbiliTheme.cardMetadataUIColor], range: NSRange(location: 0, length: text.length))
         return text
     }
 
@@ -288,7 +288,7 @@ final class MediaCardContentView: UIView {
         let dark = traitCollection.userInterfaceStyle == .dark
         layer.borderColor = (dark ? UIColor.white.withAlphaComponent(0.12) : UIColor.black.withAlphaComponent(0.08)).cgColor
         CATransaction.commit()
-        let authorColor = model?.isAuthorFollowed == true ? IbiliTheme.accentUIColor : UIColor.secondaryLabel
+        let authorColor = model?.isAuthorFollowed == true ? IbiliTheme.accentUIColor : IbiliTheme.cardMetadataUIColor
         authorLabel.textColor = authorColor
         authorIcon.tintColor = authorColor
         if let model {
