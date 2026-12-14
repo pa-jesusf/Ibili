@@ -106,11 +106,13 @@ private struct NativeToolbarMenuButton: UIViewRepresentable {
             button.setImage(UIImage(systemName: name, withConfiguration: config), for: .normal)
         case let .badge(text, tint, isActive):
             button.tintColor = tint
-            button.setImage(badgeImage(text: text, tint: tint, isActive: isActive), for: .normal)
+            button.setImage(badgeImage(text: text, isActive: isActive), for: .normal)
         }
     }
 
-    private func badgeImage(text: String, tint: UIColor, isActive: Bool) -> UIImage {
+    private func badgeImage(text: String, isActive: Bool) -> UIImage {
+        // Template alpha preserves the active fill when the toolbar changes appearance.
+        let tint = UIColor.black
         let size = CGSize(width: PlayerToolbarMetrics.contentSize.width, height: 18)
         let format = UIGraphicsImageRendererFormat()
         format.scale = UIScreen.main.scale
@@ -139,7 +141,7 @@ private struct NativeToolbarMenuButton: UIViewRepresentable {
             )
             (text as NSString).draw(in: textRect, withAttributes: attributes)
         }
-        return image.withRenderingMode(.alwaysOriginal)
+        return image.withRenderingMode(.alwaysTemplate)
     }
 
     private func makeMenu() -> UIMenu {
@@ -218,11 +220,11 @@ struct PlayerToolbarDanmaku: View {
             danmakuEnabled.toggle()
         } label: {
             PlayerToolbarIcon(systemName: danmakuEnabled ? "text.bubble.fill" : "text.bubble")
-                .foregroundStyle(danmakuEnabled ? IbiliTheme.accent : .white)
+                .foregroundStyle(danmakuEnabled ? IbiliTheme.accent : IbiliTheme.textPrimary)
         }
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.42)
-        .tint(danmakuEnabled ? IbiliTheme.accent : .white)
+        .tint(danmakuEnabled ? IbiliTheme.accent : IbiliTheme.textPrimary)
         .accessibilityLabel(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
         .accessibilityHint("长按发送弹幕")
         // Toolbar items can't easily host both a tap-Button and a
@@ -288,7 +290,7 @@ struct PlayerToolbarSubtitle: View {
 
     var body: some View {
         NativeToolbarMenuButton(
-            label: .badge("CC", tint: UIColor(IbiliTheme.accent), isActive: selectedID != nil),
+            label: .badge("CC", tint: IbiliTheme.accentUIColor, isActive: selectedID != nil),
             sections: subtitleSections,
             isEnabled: isEnabled && !subtitles.isEmpty,
             accessibilityLabel: "字幕",
@@ -359,23 +361,23 @@ struct PlayerToolbarVideoQuality: View {
     private func qualityToolbarLabel(for qn: Int64) -> NativeToolbarMenuLabel {
         switch qn {
         case 120:
-            return .systemImage("4k.tv", tint: UIColor(IbiliTheme.accent))
+            return .systemImage("4k.tv", tint: IbiliTheme.accentUIColor)
         case 126:
-            return .badge("DV", tint: UIColor(IbiliTheme.accent), isActive: false)
+            return .badge("DV", tint: IbiliTheme.accentUIColor, isActive: false)
         case 127:
-            return .badge("8K", tint: UIColor(IbiliTheme.accent), isActive: false)
+            return .badge("8K", tint: IbiliTheme.accentUIColor, isActive: false)
         case 125:
-            return .badge("HDR", tint: UIColor(IbiliTheme.accent), isActive: false)
+            return .badge("HDR", tint: IbiliTheme.accentUIColor, isActive: false)
         case 116, 112, 80:
-            return .badge("FHD", tint: UIColor(IbiliTheme.accent), isActive: false)
+            return .badge("FHD", tint: IbiliTheme.accentUIColor, isActive: false)
         case 64, 74:
-            return .badge("HD", tint: UIColor(IbiliTheme.accent), isActive: false)
+            return .badge("HD", tint: IbiliTheme.accentUIColor, isActive: false)
         case 32:
-            return .badge("SD", tint: UIColor(IbiliTheme.accent), isActive: false)
+            return .badge("SD", tint: IbiliTheme.accentUIColor, isActive: false)
         case 16, 6:
-            return .badge("LD", tint: UIColor(IbiliTheme.accent), isActive: false)
+            return .badge("LD", tint: IbiliTheme.accentUIColor, isActive: false)
         default:
-            return .systemImage("tv", tint: UIColor(IbiliTheme.accent))
+            return .systemImage("tv", tint: IbiliTheme.accentUIColor)
         }
     }
 }
@@ -394,7 +396,7 @@ struct PlayerToolbarOverflowMenu: View {
 
     var body: some View {
         NativeToolbarMenuButton(
-            label: .systemImage("ellipsis.circle", tint: UIColor(IbiliTheme.accent)),
+            label: .systemImage("ellipsis.circle", tint: IbiliTheme.accentUIColor),
             sections: overflowSections,
             isEnabled: isEnabled,
             accessibilityLabel: "更多",
@@ -469,7 +471,7 @@ struct PlayerToolbarAudioQuality: View {
 
     var body: some View {
         NativeToolbarMenuButton(
-            label: .systemImage("hifispeaker", tint: UIColor(IbiliTheme.accent)),
+            label: .systemImage("hifispeaker", tint: IbiliTheme.accentUIColor),
             sections: audioSections,
             isEnabled: !audioQualities.isEmpty,
             accessibilityLabel: "音质",

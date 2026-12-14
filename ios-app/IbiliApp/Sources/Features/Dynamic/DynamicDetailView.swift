@@ -517,7 +517,7 @@ private struct DetailForwardPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.black.opacity(0.15))
+                .fill(IbiliTheme.subtleFill)
         )
     }
 }

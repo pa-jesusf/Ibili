@@ -65,11 +65,11 @@ struct IbiliSegmentedTabs<Tab: Hashable & Identifiable>: View {
             if #available(iOS 26.0, *) {
                 Capsule()
                     .fill(.regularMaterial)
-                    .overlay(Capsule().stroke(.white.opacity(0.08), lineWidth: 0.5))
+                    .overlay(Capsule().stroke(IbiliTheme.hairline, lineWidth: 0.5))
             } else {
                 Capsule()
                     .fill(.regularMaterial)
-                    .overlay(Capsule().stroke(.white.opacity(0.08), lineWidth: 0.5))
+                    .overlay(Capsule().stroke(IbiliTheme.hairline, lineWidth: 0.5))
             }
         }
     }
@@ -191,7 +191,7 @@ struct FeedNavigationBackgroundOverlay: View {
                     IbiliTheme.background.opacity(0.18 + p * 0.12),
                     IbiliTheme.background.opacity(0.08 + p * 0.06),
                     IbiliTheme.background.opacity(0.02),
-                    Color.black.opacity(0)
+                    Color.clear
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -255,16 +255,16 @@ struct FeedSegmentedHeader<Tab: Hashable & Identifiable>: View {
         .frame(height: FeedSegmentedHeaderMetrics.expandedHeight, alignment: .top)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(alignment: .top) {
-            // Top navigation cover: a black transparent gradient that
+            // Top navigation cover: a background gradient that
             // sits behind the custom header, extending through the
             // status-bar area so content can continue underneath while
             // the chrome stays readable. This replaces the previous
             // bottom shadow strip.
             LinearGradient(
                 colors: [
-                    Color.black.opacity(0.30),
-                    Color.black.opacity(0.14),
-                    Color.black.opacity(0)
+                    IbiliTheme.background.opacity(0.30),
+                    IbiliTheme.background.opacity(0.14),
+                    Color.clear
                 ],
                 startPoint: .top,
                 endPoint: .bottom

@@ -103,7 +103,7 @@ private struct OfflineCacheSearchBar: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(
             Capsule()
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                .strokeBorder(IbiliTheme.hairline, lineWidth: 0.6)
         )
         .padding(.horizontal, 12)
         .padding(.top, 8)

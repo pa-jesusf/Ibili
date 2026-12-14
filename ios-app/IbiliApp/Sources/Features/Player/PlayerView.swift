@@ -1143,7 +1143,7 @@ struct PlayerView: View {
             } label: {
                 chip(icon: settings.danmakuEnabled ? "captions.bubble.fill" : "captions.bubble",
                      text: settings.danmakuEnabled ? "弹幕" : "弹幕关",
-                     tint: settings.danmakuEnabled ? IbiliTheme.accent : .white)
+                     tint: settings.danmakuEnabled ? IbiliTheme.accent : IbiliTheme.textPrimary)
             }
 
             Spacer()

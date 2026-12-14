@@ -844,7 +844,7 @@ private struct LiveDanmakuMessageRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             Capsule()
-                .fill(message.isSelf ? IbiliTheme.accent.opacity(0.10) : Color.white.opacity(0.05))
+                .fill(message.isSelf ? IbiliTheme.accent.opacity(0.10) : IbiliTheme.subtleFill)
         )
     }
 

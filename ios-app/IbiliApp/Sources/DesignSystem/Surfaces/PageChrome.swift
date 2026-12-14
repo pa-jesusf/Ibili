@@ -261,11 +261,11 @@ private struct FeedToolbarTabButton: View {
         Button(action: action) {
             Text(title)
                 .font(.body.weight(isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? IbiliTheme.accent : .white)
+                .foregroundStyle(isSelected ? IbiliTheme.accent : IbiliTheme.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.78)
         }
-        .tint(isSelected ? IbiliTheme.accent : .white)
+        .tint(isSelected ? IbiliTheme.accent : IbiliTheme.textPrimary)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

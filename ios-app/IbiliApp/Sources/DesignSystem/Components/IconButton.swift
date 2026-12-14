@@ -34,8 +34,7 @@ struct IconButton: View {
     private var foreground: Color {
         if let tint { return tint }
         switch surface {
-        case .glass: return .white
-        case .plain: return IbiliTheme.textPrimary
+        case .glass, .plain: return IbiliTheme.textPrimary
         case .accent: return .white
         }
     }
@@ -44,7 +43,7 @@ struct IconButton: View {
     private var background: some View {
         switch surface {
         case .glass:
-            Circle().fill(.regularMaterial).overlay(Circle().stroke(.white.opacity(0.1), lineWidth: 0.5))
+            Circle().fill(.regularMaterial).overlay(Circle().stroke(IbiliTheme.hairline, lineWidth: 0.5))
         case .plain:
             Circle().fill(IbiliTheme.surface)
         case .accent:

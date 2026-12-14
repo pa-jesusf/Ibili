@@ -143,7 +143,7 @@ struct UserSpaceView: View {
                         quality: 90)
                 .frame(width: 96, height: 96)
                 .clipShape(Circle())
-                .overlay(Circle().stroke(vm.userLive?.isLive == true ? IbiliTheme.accent : .white.opacity(0.1),
+                .overlay(Circle().stroke(vm.userLive?.isLive == true ? IbiliTheme.accent : IbiliTheme.hairline,
                                          lineWidth: vm.userLive?.isLive == true ? 3 : 0.5))
                 .overlay(alignment: .bottom) {
                     if vm.userLive?.isLive == true {
@@ -532,12 +532,12 @@ private struct GlassCapsuleModifier: ViewModifier {
         if #available(iOS 26.0, *) {
             content
                 .background(Capsule().fill(.regularMaterial))
-                .overlay(Capsule().stroke(.white.opacity(0.10), lineWidth: 0.5))
+                .overlay(Capsule().stroke(IbiliTheme.hairline, lineWidth: 0.5))
         } else {
             content
                 .background(
                     Capsule().fill(.regularMaterial)
-                        .overlay(Capsule().stroke(.white.opacity(0.10), lineWidth: 0.5))
+                        .overlay(Capsule().stroke(IbiliTheme.hairline, lineWidth: 0.5))
                 )
         }
     }

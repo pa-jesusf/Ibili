@@ -33,7 +33,7 @@ struct PlayerOverlayControls: View {
                 systemName: danmakuEnabled ? "text.bubble.fill" : "text.bubble",
                 size: 36, symbolSize: 14,
                 surface: .glass,
-                tint: danmakuEnabled ? IbiliTheme.accent : .white
+                tint: danmakuEnabled ? IbiliTheme.accent : IbiliTheme.textPrimary
             ) { danmakuEnabled.toggle() }
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.4)
@@ -113,11 +113,11 @@ struct PlayerOverlayControls: View {
     private func overlaySymbol(_ name: String) -> some View {
         Image(systemName: name)
             .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(.white)
+            .foregroundStyle(IbiliTheme.textPrimary)
             .frame(width: 36, height: 36)
             .background(
                 Circle().fill(.regularMaterial)
-                    .overlay(Circle().stroke(.white.opacity(0.1), lineWidth: 0.5))
+                    .overlay(Circle().stroke(IbiliTheme.hairline, lineWidth: 0.5))
             )
             .contentShape(Circle())
     }

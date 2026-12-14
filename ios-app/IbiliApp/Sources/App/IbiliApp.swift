@@ -70,7 +70,7 @@ struct IbiliApp: App {
                 .environmentObject(logStore)
                 .environmentObject(session)
                 .environmentObject(settings)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(settings.appearance.colorScheme)
         }
     }
 }

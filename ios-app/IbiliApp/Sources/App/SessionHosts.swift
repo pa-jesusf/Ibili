@@ -208,7 +208,7 @@ struct DeepLinkPlayerHost: View {
                     .toolbar { rootDismissToolbar(for: route) }
             }
         }
-        .tint(.white)
+        .tint(IbiliTheme.textPrimary)
         .environment(\.isInPlayerHostNavigation, true)
         .environment(\.rootContentNavigation, navigation.hostContentNavigation)
         .environment(\.beginNativePlayerFullscreenExit, presentationGuard.beginNativeFullscreenExitProtection)
@@ -335,7 +335,7 @@ struct DeepLinkPlayerHost: View {
                     Image(systemName: "chevron.backward")
                         .fontWeight(.semibold)
                 }
-                .tint(.white)
+                .tint(IbiliTheme.textPrimary)
             }
         }
     }
@@ -465,7 +465,7 @@ struct DeepLinkSplitHost: View {
                 .toolbar { rootDismissToolbar(for: route) }
             }
         }
-        .tint(.white)
+        .tint(IbiliTheme.textPrimary)
         .environment(\.isInPlayerHostNavigation, true)
         .environment(\.prefersSplitRootSelection, false)
         .environment(\.splitRootIsActive, true)
@@ -532,7 +532,7 @@ struct DeepLinkSplitHost: View {
                     Image(systemName: "xmark")
                         .fontWeight(.semibold)
                 }
-                .tint(.white)
+                .tint(IbiliTheme.textPrimary)
             }
         }
     }
@@ -617,7 +617,7 @@ struct DeepLinkRouteContent {
                 onPictureInPictureRestore(route.id, completion)
             }
         )
-        .tint(.white)
+        .tint(IbiliTheme.textPrimary)
     }
 
     @MainActor
@@ -626,7 +626,7 @@ struct DeepLinkRouteContent {
             route: route,
             vm: LiveRuntimeCoordinator.shared.viewModel(for: route.id)
         )
-        .tint(.white)
+        .tint(IbiliTheme.textPrimary)
     }
 
 }

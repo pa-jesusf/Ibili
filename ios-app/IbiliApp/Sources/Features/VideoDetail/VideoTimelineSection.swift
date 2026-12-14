@@ -110,7 +110,7 @@ private struct TimelineCard: View {
         )
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(isCurrent ? IbiliTheme.accent : Color.white.opacity(0.08), lineWidth: isCurrent ? 1.4 : 0.8)
+                .stroke(isCurrent ? IbiliTheme.accent : IbiliTheme.hairline, lineWidth: isCurrent ? 1.4 : 0.8)
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }

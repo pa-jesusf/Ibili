@@ -1,14 +1,18 @@
 import SwiftUI
 
 enum IbiliTheme {
-    static let accent = Color(red: 0.98, green: 0.36, blue: 0.55)
-    static let accentUIColor = UIColor(red: 0.98, green: 0.36, blue: 0.55, alpha: 1)
-    static let refreshIndicatorUIColor = UIColor(
-        red: 251.0 / 255.0,
-        green: 114.0 / 255.0,
-        blue: 153.0 / 255.0,
-        alpha: 1
-    )
+    // Resolve in the presenting window so SwiftUI and UIKit use the same ink,
+    // even when the app appearance differs from the device setting.
+    static let accentUIColor = UIColor { traits in
+        if traits.userInterfaceStyle == .dark {
+            return UIColor(red: 0.98, green: 0.36, blue: 0.55, alpha: 1)
+        }
+        return UIColor(red: 0.76, green: 0.12, blue: 0.33, alpha: 1)
+    }
+    static let accent = Color(uiColor: accentUIColor)
+    static let refreshIndicatorUIColor = accentUIColor
+    static let hairline = Color.primary.opacity(0.10)
+    static let subtleFill = Color(uiColor: .quaternarySystemFill)
     static let background = Color(.systemBackground)
     static let surface = Color(.secondarySystemBackground)
     static let textPrimary = Color.primary
@@ -47,6 +51,6 @@ private struct GlassBackground: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         shape
             .fill(.ultraThinMaterial)
-            .overlay(shape.stroke(.white.opacity(0.06), lineWidth: 0.5))
+            .overlay(shape.stroke(IbiliTheme.hairline, lineWidth: 0.5))
     }
 }

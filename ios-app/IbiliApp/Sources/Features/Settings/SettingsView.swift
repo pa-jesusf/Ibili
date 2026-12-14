@@ -69,6 +69,11 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
+                Picker("外观", selection: $settings.appearance) {
+                    ForEach(AppAppearance.allCases) { appearance in
+                        Label(appearance.title, systemImage: appearance.symbol).tag(appearance)
+                    }
+                }
                 Picker("首页列数", selection: Binding(
                     get: { min(max(settings.columnsRaw, 0), 4) },
                     set: { settings.columnsRaw = min(max($0, 0), 4) }

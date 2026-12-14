@@ -19,11 +19,11 @@ struct LabeledMenuButton<MenuContent: View>: View {
                     .font(.footnote.weight(.medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(IbiliTheme.textPrimary)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(Capsule().fill(.regularMaterial))
-            .overlay(Capsule().stroke(.white.opacity(0.1), lineWidth: 0.5))
+            .overlay(Capsule().stroke(IbiliTheme.hairline, lineWidth: 0.5))
         }
     }
 }

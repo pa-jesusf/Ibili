@@ -39,8 +39,8 @@ struct MediaHero<Meta: View, Footer: View>: View {
                 .overlay(
                     LinearGradient(
                         colors: [
-                            Color.black.opacity(0.10),
-                            Color.black.opacity(0.56),
+                            IbiliTheme.background.opacity(0.36),
+                            IbiliTheme.background.opacity(0.72),
                             IbiliTheme.background.opacity(0.90),
                         ],
                         startPoint: .top,
@@ -63,7 +63,7 @@ struct MediaHero<Meta: View, Footer: View>: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(title)
                             .font(.title2.weight(.bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(IbiliTheme.textPrimary)
                             .lineLimit(4)
                             .minimumScaleFactor(0.86)
                             .textSelection(.enabled)
@@ -71,7 +71,7 @@ struct MediaHero<Meta: View, Footer: View>: View {
                         if let originalTitle, !originalTitle.isEmpty, originalTitle != title {
                             Text(originalTitle)
                                 .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.72))
+                                .foregroundStyle(IbiliTheme.textPrimary.opacity(0.72))
                                 .lineLimit(2)
                         }
 
@@ -82,7 +82,7 @@ struct MediaHero<Meta: View, Footer: View>: View {
                         if let progressText, !progressText.isEmpty {
                             Text(progressText)
                                 .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.84))
+                                .foregroundStyle(IbiliTheme.textPrimary.opacity(0.84))
                                 .lineLimit(1)
                         }
 
@@ -105,11 +105,11 @@ private struct MediaHeroCapsule: View {
     var body: some View {
         Text(text)
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white.opacity(0.88))
+            .foregroundStyle(IbiliTheme.textPrimary.opacity(0.88))
             .lineLimit(1)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.20), lineWidth: 0.7))
+            .overlay(Capsule().stroke(IbiliTheme.hairline, lineWidth: 0.7))
     }
 }

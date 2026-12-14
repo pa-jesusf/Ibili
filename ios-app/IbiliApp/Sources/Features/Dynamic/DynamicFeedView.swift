@@ -893,7 +893,7 @@ private struct ArticleBanner: View {
         }
         .padding(10)
         .frame(width: contentWidth, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.12)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(IbiliTheme.subtleFill))
     }
 }
 
@@ -1011,7 +1011,7 @@ private struct DynamicForwardPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.black.opacity(0.15))
+                .fill(IbiliTheme.subtleFill)
         )
     }
 }
