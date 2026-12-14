@@ -902,16 +902,19 @@ final class VirtualizedCollectionLifecycleTests: XCTestCase {
         columnResolver: ((CGFloat, Int?) -> Int)? = nil
     ) {
         let controller = VirtualizedCollectionViewController<Item>()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        // UIKit can only snapshot rendered cells. A detached test window
+        // still lays out, but it never commits the cell layers to a scene.
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            XCTFail("A window scene is required for split transition snapshots")
+            return
+        }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
         window.rootViewController = controller
         window.isHidden = false
-        controller.beginAppearanceTransition(true, animated: false)
-        controller.endAppearanceTransition()
         defer {
-            controller.beginAppearanceTransition(false, animated: false)
-            controller.endAppearanceTransition()
-            window.rootViewController = nil
             window.isHidden = true
+            window.rootViewController = nil
         }
         let items = makeItems(0..<12)
         let identity: (Item) -> FeedStableIdentity? = { FeedStableIdentity(aid: Int64($0.id + 1)) }

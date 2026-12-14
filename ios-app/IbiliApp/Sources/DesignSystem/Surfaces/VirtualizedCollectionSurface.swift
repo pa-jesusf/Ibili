@@ -676,6 +676,14 @@ final class VirtualizedCollectionViewController<Item: Identifiable & Hashable>: 
         }
         collectionView.scrollToItem(at: indexPath, at: .bottom, animated: animated)
         if !animated {
+            // scrollToItem stops at the cell edge. Include the trailing section
+            // spacing when following a live feed with no separate footer.
+            if !hasFooter, layoutConfiguration.bottomInset > 0 {
+                collectionView.layoutIfNeeded()
+                let insets = collectionView.adjustedContentInset
+                let bottom = collectionView.contentSize.height + insets.bottom - collectionView.bounds.height
+                collectionView.contentOffset.y = max(-insets.top, bottom)
+            }
             publishBottomStateIfNeeded()
         }
     }
