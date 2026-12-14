@@ -504,6 +504,7 @@ struct PlayerView: View {
                             Task { await vm.retryPlayback() }
                         }
                         .buttonStyle(.bordered)
+                        .tint(.white)
                     }
                 }
             }

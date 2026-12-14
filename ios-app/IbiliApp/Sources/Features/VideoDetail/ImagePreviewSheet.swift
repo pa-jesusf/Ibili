@@ -162,6 +162,9 @@ struct ImagePreviewSheet: View {
                 }
             }
         }
+        // The photo canvas stays black in both themes. Keep its white controls
+        // on dark material without overriding the presenting sheet's appearance.
+        .environment(\.colorScheme, .dark)
         .statusBarHidden(true)
         .onAppear {
             guard !didEnterGestureShield else { return }

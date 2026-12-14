@@ -284,7 +284,7 @@ struct RootView: View {
                 DeepLinkSplitHost(onRootDismiss: dismissSplitRoot)
                     .environmentObject(router)
                     .environmentObject(presentationGuard)
-                    .tint(.white)
+                    .tint(IbiliTheme.textPrimary)
                     .frame(width: splitMetrics.rightWidth)
                     .frame(maxHeight: .infinity)
                     .clipped()
