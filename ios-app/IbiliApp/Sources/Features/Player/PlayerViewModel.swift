@@ -85,6 +85,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var systemTimelineSubscription: AnyCancellable?
     private var itemStatusObservation: NSKeyValueObservation?
     private var durationObservation: NSKeyValueObservation?
+    private var pendingArtwork: (itemID: ObjectIdentifier, metadata: [AVMetadataItem])?
     /// Snapshot of the most recent `load(...)` arguments, used by
     /// `reload()` to recover after the local proxy has been killed by
     /// iOS in the background.
@@ -637,6 +638,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             if ownsRoute { setExternalPlaybackAllowed(true) }
             applyPlaybackIntent()
             if !ownsRoute { setExternalPlaybackAllowed(false) }
+            if case .interfaceActivated = event { applyPendingArtworkIfNeeded() }
             PlayerNowPlayingCoordinator.shared.refresh(for: self)
         case .systemTransitionChanged(let isActive):
             if !isActive {
@@ -1396,6 +1398,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
 
     private func setPlayer(_ newPlayer: AVPlayer?) {
         if newPlayer == nil {
+            pendingArtwork = nil
             pendingStartItem = nil
             pictureInPicture.reset()
         }
@@ -1921,6 +1924,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                             "sessionID": self.sessionID.uuidString, "foreground": String(self.shouldOwnExternalPlayback)
                         ])
                     }
+                    self.applyPendingArtworkIfNeeded()
                     self.configureSponsorBlock()
                     self.updatePausedForDetailCollapse()
                     self.startHeartbeatIfNeeded()
@@ -2505,20 +2509,33 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         }
     }
 
-    private func applyPresentationMetadata(to playerItem: AVPlayerItem, for item: FeedItemDTO) {
+    @discardableResult
+    func applyPresentationMetadata(to playerItem: AVPlayerItem, for item: FeedItemDTO) -> Task<Void, Never> {
+        pendingArtwork = nil
         let title = item.title
         let author = item.author
         let coverURL = artwork(for: item)
         playerItem.externalMetadata = Self.makeExternalMetadata(title: title,
                                                                 author: author,
                                                                 artworkData: nil)
-        Task { [weak playerItem, title, author, coverURL] in
-            guard let playerItem else { return }
-            guard let artworkData = await PlayerArtworkStore.shared.load(from: coverURL) else { return }
-            playerItem.externalMetadata = Self.makeExternalMetadata(title: title,
-                                                                    author: author,
-                                                                    artworkData: artworkData)
+        return Task { [weak self, weak playerItem] in
+            guard let artworkData = await PlayerArtworkStore.shared.load(from: coverURL),
+                  let self, !self.isClosing, let playerItem, self.activePreparation?.item === playerItem else { return }
+            self.pendingArtwork = (ObjectIdentifier(playerItem),
+                                   Self.makeExternalMetadata(title: title, author: author, artworkData: artworkData))
+            self.applyPendingArtworkIfNeeded()
         }
+    }
+
+    // Title and artist are installed before the player sees the item. Even
+    // cached artwork can arrive during inspection or after navigation. Defer
+    // that second property write until this item owns a ready presentation.
+    private func applyPendingArtworkIfNeeded() {
+        guard let pendingArtwork, isVideoReady, shouldOwnExternalPlayback,
+              let item = activePreparation?.item, pendingArtwork.itemID == ObjectIdentifier(item),
+              player?.currentItem === item else { return }
+        self.pendingArtwork = nil
+        item.externalMetadata = pendingArtwork.metadata
     }
 
     private static func makeExternalMetadata(title: String,

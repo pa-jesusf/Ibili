@@ -350,6 +350,37 @@ final class PlayerLifecycleTests: XCTestCase {
         XCTAssertEqual(receiver.rate, 0)
     }
 
+    func testArtworkWaitsForFocusAndCannotModifyRetiredItem() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data([1, 2, 3]).write(to: file)
+        let feed = FeedItemDTO(aid: 11, bvid: "BV11", cid: 22, title: "A", cover: file.absoluteString,
+                               author: "UP", durationSec: 8, play: 0, danmaku: 0)
+        let vm = PlayerViewModel()
+        defer { vm.teardown() }
+        func mount(_ item: AVPlayerItem) {
+            vm.installPreparedPlayback(EnginePreparation(item: item, logSummary: [:], totalElapsedMs: 0,
+                                                        release: {}, exportDiagnostics: { _ in nil }))
+        }
+        let first = LifecycleDurationItem(asset: AVMutableComposition())
+        let load = vm.applyPresentationMetadata(to: first, for: feed)
+        mount(first)
+        await load.value
+        XCTAssertTrue(vm.isVideoReady)
+        XCTAssertEqual(first.externalMetadata.count, 2)
+        vm.handle(.interfaceActivated)
+        XCTAssertEqual(first.externalMetadata.count, 3)
+        XCTAssertEqual(first.externalMetadata.last?.identifier, .commonIdentifierArtwork)
+        let retired = LifecycleDurationItem(asset: AVMutableComposition())
+        let lateLoad = vm.applyPresentationMetadata(to: retired, for: feed)
+        mount(retired)
+        let next = LifecycleDurationItem(asset: AVMutableComposition())
+        mount(next)
+        await lateLoad.value
+        XCTAssertEqual(retired.externalMetadata.count, 2)
+        XCTAssertTrue(next.externalMetadata.isEmpty)
+    }
+
     func testDurationBelongsToReadyItemAndLateUpdatesCannotLeakToNextVideo() async {
         let model = PlayerViewModel()
         defer { model.teardown() }
