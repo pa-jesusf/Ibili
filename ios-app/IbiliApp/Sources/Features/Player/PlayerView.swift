@@ -420,7 +420,7 @@ struct PlayerView: View {
         guard let player = vm.player, let playerItem = player.currentItem,
               vm.isVideoReady,
               PlayerRuntimeCoordinator.shared.isForeground(routeID: vm.currentSessionID),
-              PlaybackTimecode.isValid(seconds, duration: playerItem.duration.seconds) else { return }
+              PlaybackTimecode.isValid(seconds, duration: vm.playbackDuration ?? 0) else { return }
         let target = CMTime(seconds: Double(seconds), preferredTimescale: 600)
         Task { @MainActor in
             guard !Task.isCancelled, vm.player === player, player.currentItem === playerItem,
@@ -441,7 +441,7 @@ struct PlayerView: View {
         guard vm.isVideoReady, let player = vm.player, let playerItem = player.currentItem else { return nil }
         let cid = vm.currentCid
         return PlaybackTextContext(identity: "\(vm.currentSessionID.uuidString)-\(cid)",
-                                   duration: playerItem.duration.seconds) { seconds in
+                                   duration: vm.playbackDuration ?? 0) { seconds in
             guard vm.player === player, player.currentItem === playerItem, vm.currentCid == cid else { return }
             seekTo(seconds: seconds)
         }
@@ -468,6 +468,7 @@ struct PlayerView: View {
                     danmakuFontWeight: settings.resolvedDanmakuFontWeight(),
                     danmakuFontScale: settings.resolvedDanmakuFontScale(),
                     sourceVideoSizeHint: vm.currentVideoSizeHint,
+                    playbackDuration: vm.playbackDuration,
                     isTemporarySpeedBoostActive: { vm.isTemporarySpeedBoostActive },
                     canBeginTemporarySpeedBoost: { vm.canBeginTemporarySpeedBoost },
                     beginTemporarySpeedBoost: { vm.beginTemporarySpeedBoost() },

@@ -215,6 +215,7 @@ final class DanmakuCanvasView: UIView {
     private var lastObservedPlaybackTime: Double?
 
     private weak var player: AVPlayer?
+    var playbackDuration: TimeInterval?
     var renderingEnabled = false {
         didSet { if renderingEnabled != oldValue { updateRenderingActivity() } }
     }
@@ -612,7 +613,7 @@ final class DanmakuCanvasView: UIView {
             layer: bulletLayer,
             startTime: startTime,
             endTime: endTime,
-            seekSeconds: PlaybackTimecode.firstValid(in: displayText, duration: player?.currentItem?.duration.seconds ?? 0)
+            seekSeconds: PlaybackTimecode.firstValid(in: displayText, duration: playbackDuration ?? 0)
         ))
         return endTime
     }

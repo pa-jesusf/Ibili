@@ -223,6 +223,38 @@ final class PlayerLifecycleTests: XCTestCase {
         XCTAssertEqual(receiver.rate, 0)
     }
 
+    func testDurationBelongsToReadyItemAndLateUpdatesCannotLeakToNextVideo() async {
+        let model = PlayerViewModel()
+        defer { model.teardown() }
+        func install(_ item: AVPlayerItem) {
+            model.installPreparedPlayback(EnginePreparation(item: item, logSummary: [:], totalElapsedMs: 0,
+                                                           release: {}, exportDiagnostics: { _ in nil }))
+        }
+        let first = LifecycleDurationItem(asset: AVMutableComposition())
+        let second = LifecycleDurationItem(asset: AVMutableComposition())
+        install(first)
+        await Task.yield()
+        XCTAssertNil(model.playbackDuration)
+        first.setDuration(123)
+        await Task.yield()
+        XCTAssertEqual(model.playbackDuration, 123)
+        first.setDuration(150)
+        install(second)
+        XCTAssertNil(model.playbackDuration)
+        await Task.yield()
+        XCTAssertNil(model.playbackDuration)
+        second.setDuration(42)
+        await Task.yield()
+        XCTAssertEqual(model.playbackDuration, 42)
+        let reads = second.durationReads
+        for _ in 0..<100 { _ = model.playbackDuration }
+        XCTAssertEqual(second.durationReads, reads)
+        model.prepareForDismissal()
+        second.setDuration(128)
+        await Task.yield()
+        XCTAssertNil(model.playbackDuration)
+    }
+
     func testMinimizingAStackOfPlayersDoesNotRevealAnotherPlayer() {
         let router = DeepLinkRouter()
         router.open(DeepLinkRouter.makeShell(aid: 35, bvid: "BV35"))
@@ -411,6 +443,21 @@ final class PlayerLifecycleTests: XCTestCase {
             XCTAssertEqual(modelA.isOverlayPresentationActive, foreground == a.id)
             XCTAssertEqual(modelB.isOverlayPresentationActive, foreground == b.id)
         }
+    }
+}
+
+private final class LifecycleDurationItem: AVPlayerItem {
+    private var value = CMTime.indefinite
+    private(set) var durationReads = 0
+    override var status: AVPlayerItem.Status { .readyToPlay }
+    override var duration: CMTime {
+        durationReads += 1
+        return value
+    }
+    func setDuration(_ seconds: Double) {
+        willChangeValue(forKey: "duration")
+        value = CMTime(seconds: seconds, preferredTimescale: 600)
+        didChangeValue(forKey: "duration")
     }
 }
 

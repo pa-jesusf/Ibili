@@ -142,6 +142,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
     let danmakuFontWeight: Int
     let danmakuFontScale: Double
     var sourceVideoSizeHint: CGSize? = nil
+    var playbackDuration: TimeInterval? = nil
     let isTemporarySpeedBoostActive: () -> Bool
     let canBeginTemporarySpeedBoost: () -> Bool
     let beginTemporarySpeedBoost: () -> Bool
@@ -181,6 +182,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
         vc.videoGravity = .resizeAspect
 
         let canvas = danmaku.prepareCanvas()
+        canvas.playbackDuration = playbackDuration
         canvas.renderingEnabled = danmakuEnabled && danmakuOpacity > 0
         canvas.blockLevel = danmakuBlockLevel
         canvas.preferredFrameRate = danmakuFrameRate
@@ -294,6 +296,7 @@ struct PlayerContainer: UIViewControllerRepresentable {
         if let overlay = vc.contentOverlayView {
             pictureInPicture.attach(player: player, in: host, overlay: overlay, ownerID: presentationOwnerID)
         }
+        context.coordinator.danmakuCanvas?.playbackDuration = playbackDuration
         context.coordinator.danmakuCanvas?.blockLevel = danmakuBlockLevel
         context.coordinator.danmakuCanvas?.preferredFrameRate = danmakuFrameRate
         context.coordinator.danmakuCanvas?.normalStrokeWidth = CGFloat(danmakuStrokeWidth)

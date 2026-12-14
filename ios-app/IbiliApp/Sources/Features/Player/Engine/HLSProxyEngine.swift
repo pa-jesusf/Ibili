@@ -81,6 +81,9 @@ final class HLSProxyEngine: PlaybackEngine {
 
         let asset = AVURLAsset(url: masterURL, options: nil)
         let item = AVPlayerItem(asset: asset)
+        // Our generated VOD playlists contain only media fragments and no
+        // server-scheduled interstitials. Keep automatic scheduling off here.
+        item.automaticallyHandlesInterstitialEvents = false
         if !videoURLs[0].isFileURL {
             item.preferredForwardBufferDuration = MediaNetwork.shared.mode.forwardSeconds
         }
