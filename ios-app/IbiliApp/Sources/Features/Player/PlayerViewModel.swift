@@ -158,6 +158,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var dismissalFadeTask: Task<Void, Never>?
     private var audioVolumeRampTask: Task<Void, Never>?
     private var foregroundRecoveryTask: Task<Void, Never>?
+    private var networkRecoveryPending = false
     private var lastAutomaticRecoveryAt: TimeInterval = 0
 
     init(sessionID: PlayerSessionID = PlayerSessionID(), initialPlayer: AVPlayer? = nil) {
@@ -922,19 +923,18 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     func requestSceneActivationRecovery(inactiveDuration: TimeInterval, presentationNeedsRecovery: Bool) {
-        guard isVideoReady, behaviorState.intent == .play, !pictureInPicture.isCasting else {
-            requestSystemTransitionRecovery(inactiveDuration: inactiveDuration,
-                                            presentationNeedsRecovery: presentationNeedsRecovery)
-            return
-        }
-        schedulePlaybackRecovery(trigger: "scene-active", inactiveDuration: inactiveDuration,
-                                 presentationNeedsRecovery: presentationNeedsRecovery, networkPathChanged: true)
+        requestSystemTransitionRecovery(inactiveDuration: inactiveDuration,
+                                        presentationNeedsRecovery: presentationNeedsRecovery)
     }
 
     private func requestNetworkPathRecovery(trigger: String) {
-        guard isVideoReady, behaviorState.intent == .play, !isCurrentSourceOffline,
-              !pictureInPicture.isCasting,
-              !behaviorState.isSystemTransitionActive || pictureInPicture.isActive else { return }
+        let itemFailed = player?.currentItem?.status == .failed
+        guard (isVideoReady || itemFailed), behaviorState.intent == .play, !isCurrentSourceOffline,
+              !pictureInPicture.isCasting else { return }
+        if foregroundRecoveryTask != nil {
+            networkRecoveryPending = true
+            return
+        }
         schedulePlaybackRecovery(trigger: trigger, inactiveDuration: 0,
                                  presentationNeedsRecovery: false, networkPathChanged: true)
     }
@@ -948,7 +948,13 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         // not to the scene's active/inactive cycle or a SwiftUI view instance.
         foregroundRecoveryTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.foregroundRecoveryTask = nil }
+            defer {
+                self.foregroundRecoveryTask = nil
+                if self.networkRecoveryPending {
+                    self.networkRecoveryPending = false
+                    self.requestNetworkPathRecovery(trigger: "coalesced-network-path-change")
+                }
+            }
             guard !Task.isCancelled, !self.isClosing, self.loadGeneration == generation,
                   self.player === trackedPlayer, trackedPlayer.currentItem === trackedItem else { return }
             await self.recoverAfterSystemTransitionIfNeeded(
@@ -2089,6 +2095,13 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                     self.refreshSystemMediaSession()
                 case .failed:
                     let detail = item.error?.localizedDescription ?? "unknown"
+                    if !self.isCurrentSourceOffline, PlayerResumePolicy.isTransientNetworkError(item.error) {
+                        AppLog.warning("player", "播放源报告网络错误，保留清晰度并尝试恢复", metadata: [
+                            "detail": detail, "trigger": "item-network-failure"
+                        ])
+                        self.requestNetworkPathRecovery(trigger: "item-network-failure")
+                        return
+                    }
                     let failedCacheVariant = self.playURLCacheVariant()
                     self.pageCache.removePlayURL(
                         qn: self.currentQn,

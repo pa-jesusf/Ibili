@@ -1,6 +1,25 @@
 import Foundation
 
 enum PlayerResumePolicy {
+    static func isTransientNetworkError(_ error: Error?) -> Bool {
+        var current = error as NSError?
+        for _ in 0..<6 {
+            guard let value = current else { return false }
+            if value.domain == NSURLErrorDomain {
+                switch URLError.Code(rawValue: value.code) {
+                case .networkConnectionLost, .notConnectedToInternet, .timedOut,
+                     .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+                     .resourceUnavailable:
+                    return true
+                default:
+                    return false
+                }
+            }
+            current = value.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
     static func shouldSeek(to target: Double, current: Double) -> Bool {
         guard target.isFinite else { return true }
         if target == 0 { return false }

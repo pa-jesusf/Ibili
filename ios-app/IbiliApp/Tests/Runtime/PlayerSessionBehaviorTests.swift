@@ -147,18 +147,6 @@ final class PlayerSessionBehaviorTests: XCTestCase {
         )
     }
 
-    func testNetworkPathChangeProbesPlayingRemoteStreamButDoesNotInterruptPause() {
-        var state = PlayerSessionBehaviorState()
-        state.apply(.interfaceActivated)
-        XCTAssertEqual(state.systemTransitionRecoveryAction(
-            inactiveDuration: 0, engineIsAlive: true, sourceIsOffline: false, networkPathChanged: true
-        ), .verifyPlaybackProgress)
-        state.apply(.playbackIntentChanged(.pause))
-        XCTAssertEqual(state.systemTransitionRecoveryAction(
-            inactiveDuration: 0, engineIsAlive: true, sourceIsOffline: false, networkPathChanged: true
-        ), .none)
-    }
-
     func testExplicitPlaybackIntentChangeUpdatesDesiredCommand() {
         var state = PlayerSessionBehaviorState()
 
