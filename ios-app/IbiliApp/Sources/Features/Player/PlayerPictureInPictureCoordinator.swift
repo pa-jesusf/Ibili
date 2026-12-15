@@ -247,7 +247,19 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
         finishPendingRestore(false)
         state.willStop(replacing: true)
         onWillStop?()
-        if isFloating { finishFloating() } else { controller?.stopPictureInPicture() }
+        if isFloating {
+            finishFloating()
+        } else if castSource != nil {
+            // Retire the old session before the receiver is handed off. A
+            // delayed AVKit callback must not target the replacement item.
+            controller?.delegate = nil
+            controller?.stopPictureInPicture()
+            releaseNativeSource()
+            isActive = false
+            onTransition?(.stopped(state.finish(replaced: true)))
+        } else {
+            controller?.stopPictureInPicture()
+        }
     }
 
     func closeFloating() {
