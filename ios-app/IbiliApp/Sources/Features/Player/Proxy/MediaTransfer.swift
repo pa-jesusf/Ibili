@@ -9,6 +9,10 @@ import UIKit
 /// A shared policy keeps retained player pages and the offline queue within one budget.
 final class MediaNetwork: @unchecked Sendable {
     static let shared = MediaNetwork()
+    /// Posted after the active interface or path status changes. A listener
+    /// being alive does not mean its existing upstream TCP connections are
+    /// still usable after Wi‑Fi/cellular handoff.
+    static let pathDidChangeNotification = Notification.Name("IbiliMediaNetworkPathDidChange")
     enum Mode {
         case wifi, metered, constrained
         var cacheBytes: Int { (self == .wifi ? 64 : self == .metered ? 32 : 16) << 20 }
@@ -22,6 +26,7 @@ final class MediaNetwork: @unchecked Sendable {
         var scores: [String: Double] = [:]
         var waiting = Set<UUID>()
         var activeUntil: TimeInterval = 0
+        var pathSignature: String?
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let monitor = NWPathMonitor()
@@ -29,9 +34,22 @@ final class MediaNetwork: @unchecked Sendable {
         monitor.pathUpdateHandler = { [weak self] path in
             let mode: Mode = path.isConstrained ? .constrained :
                 (path.isExpensive || path.usesInterfaceType(.cellular) ? .metered : .wifi)
-            self?.state.withLock {
-                $0.mode = mode
-                $0.scores.removeAll()
+            let interfaces = [
+                "wifi=\(path.usesInterfaceType(.wifi))",
+                "cellular=\(path.usesInterfaceType(.cellular))",
+                "wired=\(path.usesInterfaceType(.wiredEthernet))",
+            ].joined(separator: ",")
+            let signature = "\(String(describing: path.status))|\(path.isExpensive)|\(path.isConstrained)|\(interfaces)"
+            let changed = self?.state.withLock { state -> Bool in
+                let changed = state.pathSignature != nil && state.pathSignature != signature
+                state.pathSignature = signature
+                state.mode = mode
+                state.scores.removeAll()
+                return changed
+            } ?? false
+            if changed, path.status == .satisfied {
+                NotificationCenter.default.post(name: Self.pathDidChangeNotification, object: nil,
+                                                userInfo: ["status": String(describing: path.status)])
             }
             Task { await MediaByteStore.shared.trim(to: mode.cacheBytes) }
         }
@@ -64,6 +82,16 @@ final class MediaNetwork: @unchecked Sendable {
         while monitor.currentPath.status != .satisfied {
             try await Task.sleep(for: .seconds(1))
         }
+    }
+
+    func waitUntilSatisfied(timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if monitor.currentPath.status == .satisfied { return true }
+            do { try await Task.sleep(for: .milliseconds(200)) }
+            catch { return false }
+        }
+        return monitor.currentPath.status == .satisfied
     }
 
     func playbackDemand() {

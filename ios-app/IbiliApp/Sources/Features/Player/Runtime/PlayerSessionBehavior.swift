@@ -177,10 +177,15 @@ struct PlayerSessionBehaviorState: Equatable {
         engineIsAlive: Bool,
         sourceIsOffline: Bool,
         itemHasFailed: Bool = false,
-        presentationNeedsRecovery: Bool = false
+        presentationNeedsRecovery: Bool = false,
+        networkPathChanged: Bool = false
     ) -> PlayerSystemTransitionRecoveryAction {
         guard isInterfacePresentingPlayer else { return .none }
         if !engineIsAlive || itemHasFailed { return .rebuildSource }
+        // AVPlayer normally resumes a streaming item itself. A path change
+        // gives it a short grace period, then the caller probes actual playhead
+        // movement before rebuilding the source.
+        if networkPathChanged, intent == .play { return .verifyPlaybackProgress }
 
         // A reachable proxy does not prove that a suspended AVPlayerItem can
         // still decode/display frames. This also applies to offline files:

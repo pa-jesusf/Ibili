@@ -82,6 +82,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var heartbeatSession: PlayerHeartbeatSession?
     /// End-of-item observer token driving local completion behavior.
     private var playbackCompletionObserverToken: NSObjectProtocol?
+    private var stalledPlaybackSubscription: AnyCancellable?
+    private var networkPathSubscription: AnyCancellable?
     private var systemTimelineSubscription: AnyCancellable?
     private var itemStatusObservation: NSKeyValueObservation?
     private var durationObservation: NSKeyValueObservation?
@@ -156,6 +158,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var dismissalFadeTask: Task<Void, Never>?
     private var audioVolumeRampTask: Task<Void, Never>?
     private var foregroundRecoveryTask: Task<Void, Never>?
+    private var lastAutomaticRecoveryAt: TimeInterval = 0
 
     init(sessionID: PlayerSessionID = PlayerSessionID(), initialPlayer: AVPlayer? = nil) {
         self.sessionID = sessionID
@@ -163,6 +166,15 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         pictureInPicture.castTitle = { [weak self] in self?.lastLoadedItem?.title ?? "" }
         pictureInPicture.onCastPlayback = { [weak self] playing in
             self?.handleRemotePlaybackIntent(playing ? .play : .pause)
+        }
+        networkPathSubscription = NotificationCenter.default.publisher(
+            for: MediaNetwork.pathDidChangeNotification
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.requestNetworkPathRecovery(trigger: "network-path-restored")
+            }
         }
         if let initialPlayer {
             configureExternalPlayback(for: initialPlayer)
@@ -209,6 +221,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             dismissalFadeTask?.cancel()
             audioVolumeRampTask?.cancel()
             foregroundRecoveryTask?.cancel()
+            networkPathSubscription = nil
+            stalledPlaybackSubscription = nil
             stopHeartbeat()
             sponsorBindingTask?.cancel()
             sponsorBlock.detach()
@@ -549,6 +563,13 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     /// automatic playback recovery decides the current source is unusable.
     func reload(trigger: String = "automatic-recovery") async {
         guard !isClosing, let item = lastLoadedItem else { return }
+        // Item failures can arrive after AVPlayer has stopped advancing. Save
+        // the last known playhead before retiring the failed item.
+        let resumeAt = currentPlaybackTimeForRecovery().seconds
+        if !isPlaybackCompleted, resumeAt.isFinite, resumeAt >= 0 {
+            pendingResumeMs = Int64(resumeAt * 1000)
+            pendingResumeIsLocal = true
+        }
         AppLog.info("player", "重新加载播放源", metadata: [
             "aid": String(item.aid),
             "cid": String(item.cid),
@@ -896,6 +917,30 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     func requestSystemTransitionRecovery(inactiveDuration: TimeInterval, presentationNeedsRecovery: Bool) {
+        schedulePlaybackRecovery(trigger: "foreground-active", inactiveDuration: inactiveDuration,
+                                 presentationNeedsRecovery: presentationNeedsRecovery, networkPathChanged: false)
+    }
+
+    func requestSceneActivationRecovery(inactiveDuration: TimeInterval, presentationNeedsRecovery: Bool) {
+        guard isVideoReady, behaviorState.intent == .play, !pictureInPicture.isCasting else {
+            requestSystemTransitionRecovery(inactiveDuration: inactiveDuration,
+                                            presentationNeedsRecovery: presentationNeedsRecovery)
+            return
+        }
+        schedulePlaybackRecovery(trigger: "scene-active", inactiveDuration: inactiveDuration,
+                                 presentationNeedsRecovery: presentationNeedsRecovery, networkPathChanged: true)
+    }
+
+    private func requestNetworkPathRecovery(trigger: String) {
+        guard isVideoReady, behaviorState.intent == .play, !isCurrentSourceOffline,
+              !pictureInPicture.isCasting,
+              !behaviorState.isSystemTransitionActive || pictureInPicture.isActive else { return }
+        schedulePlaybackRecovery(trigger: trigger, inactiveDuration: 0,
+                                 presentationNeedsRecovery: false, networkPathChanged: true)
+    }
+
+    private func schedulePlaybackRecovery(trigger: String, inactiveDuration: TimeInterval,
+                                          presentationNeedsRecovery: Bool, networkPathChanged: Bool) {
         guard !isClosing, foregroundRecoveryTask == nil, let trackedPlayer = player else { return }
         let generation = loadGeneration
         let trackedItem = trackedPlayer.currentItem
@@ -907,20 +952,23 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             guard !Task.isCancelled, !self.isClosing, self.loadGeneration == generation,
                   self.player === trackedPlayer, trackedPlayer.currentItem === trackedItem else { return }
             await self.recoverAfterSystemTransitionIfNeeded(
-                trigger: "foreground-active", inactiveDuration: inactiveDuration,
-                presentationNeedsRecovery: presentationNeedsRecovery
+                trigger: trigger, inactiveDuration: inactiveDuration,
+                presentationNeedsRecovery: presentationNeedsRecovery, networkPathChanged: networkPathChanged
             )
         }
     }
 
     private func recoverAfterSystemTransitionIfNeeded(trigger: String,
                                                inactiveDuration: TimeInterval,
-                                               presentationNeedsRecovery: Bool = false) async {
+                                               presentationNeedsRecovery: Bool = false,
+                                               networkPathChanged: Bool = false) async {
         guard !isClosing else { return }
         guard behaviorState.isInterfacePresentingPlayer else { return }
         guard let trackedPlayer = player else { return }
 
         let generation = loadGeneration
+        let expectedRecoveryAid = aid
+        let expectedRecoveryCid = cid
         let trackedItem = trackedPlayer.currentItem
         let engineAlive = await isEngineAlive()
         guard !Task.isCancelled, !isClosing, loadGeneration == generation,
@@ -932,7 +980,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             engineIsAlive: engineAlive,
             sourceIsOffline: isCurrentSourceOffline,
             itemHasFailed: trackedItem?.status == .failed,
-            presentationNeedsRecovery: presentationNeedsRecovery && !pictureInPicture.isCasting
+            presentationNeedsRecovery: presentationNeedsRecovery && !pictureInPicture.isCasting,
+            networkPathChanged: networkPathChanged
         )
         switch recoveryAction {
         case .none:
@@ -967,9 +1016,54 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             "likelyToKeepUp": String(trackedItem?.isPlaybackLikelyToKeepUp ?? false),
         ]))
         await rebuildPlaybackSourcePreservingPosition(trigger: "\(trigger)-stalled")
+        guard networkPathChanged else { return }
+        if isVideoReady { return }
+        let mediaChanged = player !== trackedPlayer || trackedPlayer.currentItem !== trackedItem
+        if mediaChanged, await waitForPlaybackReadiness(aid: expectedRecoveryAid, cid: expectedRecoveryCid,
+                                                        timeout: .seconds(12)) {
+            return
+        }
+        for attempt in 1...2 {
+            guard !Task.isCancelled, !isClosing, behaviorState.intent == .play,
+                  lastLoadedItem?.aid == expectedRecoveryAid,
+                  lastLoadedItem?.cid == expectedRecoveryCid else { return }
+            try? await Task.sleep(nanoseconds: UInt64(attempt * 6) * 1_000_000_000)
+            guard !Task.isCancelled, !isClosing, behaviorState.intent == .play,
+                  lastLoadedItem?.aid == expectedRecoveryAid,
+                  lastLoadedItem?.cid == expectedRecoveryCid,
+                  await MediaNetwork.shared.waitUntilSatisfied(timeout: .seconds(2)) else { return }
+            if isVideoReady { return }
+            AppLog.warning("player", "网络恢复后重试获取播放源", metadata: [
+                "trigger": trigger, "attempt": String(attempt)
+            ])
+            await reload(trigger: "\(trigger)-retry-\(attempt)")
+            if await waitForPlaybackReadiness(aid: expectedRecoveryAid, cid: expectedRecoveryCid,
+                                              timeout: .seconds(12)) { return }
+        }
+    }
+
+    private func waitForPlaybackReadiness(aid expectedAid: Int64, cid expectedCid: Int64,
+                                          timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            guard !Task.isCancelled, !isClosing,
+                  lastLoadedItem?.aid == expectedAid, lastLoadedItem?.cid == expectedCid else { return false }
+            if isVideoReady { return true }
+            if player?.currentItem?.status == .failed { return false }
+            do { try await Task.sleep(for: .milliseconds(200)) }
+            catch { return false }
+        }
+        return isVideoReady && lastLoadedItem?.aid == expectedAid && lastLoadedItem?.cid == expectedCid
     }
 
     private func rebuildPlaybackSourcePreservingPosition(trigger: String) async {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastAutomaticRecoveryAt >= 5 else { return }
+        lastAutomaticRecoveryAt = now
+        if !isCurrentSourceOffline {
+            let pathStatus = await MediaNetwork.shared.waitUntilSatisfied(timeout: .seconds(5))
+            guard pathStatus, !isClosing else { return }
+        }
         let generation = loadGeneration
         let expectedAid = aid
         let expectedCid = cid
@@ -1951,6 +2045,17 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     /// generation guard ensures stale loads (rapid quality switches /
     /// dismissals) cannot resurrect a closed player.
     private func observeItemStatus(_ item: AVPlayerItem, generation: UInt64) {
+        stalledPlaybackSubscription = NotificationCenter.default.publisher(
+            for: AVPlayerItem.playbackStalledNotification, object: item
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.player?.currentItem === item,
+                      self.isVideoReady, !self.isClosing else { return }
+                self.requestNetworkPathRecovery(trigger: "playback-stalled")
+            }
+        }
         itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, change in
             // Keep this event's status: a queued .unknown event must not become
             // a second .readyToPlay handler while the first one is seeking.
@@ -2268,6 +2373,14 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         let seconds = isLocal ? Double(max(0, ms)) / 1000 : PlayerResumePolicy.targetSeconds(
             milliseconds: ms, duration: playbackDuration ?? item.duration.seconds, isExplicit: isExplicit
         )
+        let currentSeconds = player.currentTime().seconds
+        if !PlayerResumePolicy.shouldSeek(to: seconds, current: currentSeconds) {
+            if isLocal { applyPlaybackIntent(to: player) }
+            AppLog.debug("player", "恢复位置已匹配，跳过重复定位", metadata: [
+                "cid": String(cid), "targetSeconds": String(seconds)
+            ])
+            return true
+        }
         let finished = await player.seek(
             to: CMTime(seconds: seconds, preferredTimescale: 600),
             toleranceBefore: .zero,

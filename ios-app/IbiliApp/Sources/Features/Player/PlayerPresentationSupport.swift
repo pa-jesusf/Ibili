@@ -60,6 +60,7 @@ enum PlayerViewLifecycleController {
         guard didBootstrap else { return }
 
         if phase == .inactive {
+            playerBox.backgroundStartedAt = playerBox.backgroundStartedAt ?? Date()
             viewModel.beginSystemTransition()
             return
         }
@@ -77,10 +78,14 @@ enum PlayerViewLifecycleController {
         guard let backgroundStartedAt = playerBox.backgroundStartedAt else { return }
         playerBox.backgroundStartedAt = nil
         let inactiveDuration = Date().timeIntervalSince(backgroundStartedAt)
+        let presentationNeedsRecovery = playerBox.vc?.isReadyForDisplay == false
+        // Short system panels only make the scene inactive briefly. Keep the
+        // normal AVKit playback path for those interruptions.
+        guard inactiveDuration >= 0.5 || presentationNeedsRecovery else { return }
 
-        viewModel.requestSystemTransitionRecovery(
+        viewModel.requestSceneActivationRecovery(
             inactiveDuration: inactiveDuration,
-            presentationNeedsRecovery: playerBox.vc?.isReadyForDisplay == false
+            presentationNeedsRecovery: presentationNeedsRecovery
         )
         viewModel.refreshSystemMediaSession()
     }
