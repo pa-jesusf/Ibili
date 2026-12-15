@@ -825,8 +825,12 @@ private struct SearchTabStack: View {
     let activateForRestoration: () -> Void
     @StateObject private var searchViewModel = SearchViewModel()
     @StateObject private var searchHistory = SearchHistoryStore()
-    // The iPad search field covers the tab strip while presented.
-    @State private var searchState = RootSearchState(collapseOnSubmit: UIDevice.current.userInterfaceIdiom == .pad)
+    // An expanded native search presentation can hide the results toolbar.
+    // Release it on submission and let RootSearchState restore the query.
+    @State private var searchState = RootSearchState(collapseOnSubmit: {
+        if #available(iOS 26.0, *) { return true }
+        return UIDevice.current.userInterfaceIdiom == .pad
+    }())
     @FocusState private var searchFocused: Bool
 
     var body: some View {

@@ -11,7 +11,7 @@ struct SearchResultsView: View {
     @State private var contentWidth: CGFloat = 375
     private var toolbarWidth: CGFloat {
         // Leave room for the back button, filter, and iPad's inline search field.
-        let reserved: CGFloat = hSizeClass == .regular ? 360 : 100
+        let reserved: CGFloat = hSizeClass == .regular ? min(360, contentWidth * 0.46) : 100
         return contentWidth - reserved - (isPushed ? 88 : 0)
     }
     @State private var scrollState = FeedChromeScrollState()

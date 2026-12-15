@@ -15,11 +15,18 @@ struct SearchTypeBar: ToolbarContent {
                 categories.fixedSize(horizontal: true, vertical: false)
                 scrollingCategories
             }
-            .frame(width: min(max(44, availableWidth), categoryWidth * CGFloat(SearchResultType.allCases.count) + 8))
+            .frame(width: visibleWidth, height: 44)
         }
         if vm.selectedType.hasFilters {
             ToolbarItem(placement: .topBarTrailing) { filterButton }
         }
+    }
+
+    private var visibleWidth: CGFloat {
+        let count = CGFloat(SearchResultType.allCases.count)
+        let width = max(44, availableWidth - 8)
+        let slot = categoryWidth
+        return min(count, max(1, (width / slot).rounded(.down))) * min(slot, width) + 8
     }
 
     private var categoryWidth: CGFloat {
