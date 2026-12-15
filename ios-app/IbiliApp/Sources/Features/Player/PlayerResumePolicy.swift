@@ -1,6 +1,13 @@
 import Foundation
 
 enum PlayerResumePolicy {
+    static func shouldSeek(to target: Double, current: Double) -> Bool {
+        guard target.isFinite else { return true }
+        if target == 0 { return false }
+        guard current.isFinite else { return true }
+        return abs(current - target) >= 0.12
+    }
+
     static func isMediaReplacement(from previous: FeedItemDTO?, to next: FeedItemDTO) -> Bool {
         guard let previous else { return false }
         if previous.cid != next.cid { return true }

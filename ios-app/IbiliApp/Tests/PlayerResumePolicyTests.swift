@@ -2,6 +2,14 @@ import XCTest
 @testable import Ibili
 
 final class PlayerResumePolicyTests: XCTestCase {
+    func testInitialAirPlayPositionSkipsRedundantSeek() {
+        XCTAssertFalse(PlayerResumePolicy.shouldSeek(to: 0, current: 0))
+        XCTAssertFalse(PlayerResumePolicy.shouldSeek(to: 0, current: 0.4))
+        XCTAssertFalse(PlayerResumePolicy.shouldSeek(to: 0, current: .nan))
+        XCTAssertFalse(PlayerResumePolicy.shouldSeek(to: 8, current: 8.05))
+        XCTAssertTrue(PlayerResumePolicy.shouldSeek(to: 8, current: 8.2))
+    }
+
     func testExplicitTimestampNearEndDoesNotBecomeCompletedHistory() {
         XCTAssertEqual(PlayerResumePolicy.targetSeconds(milliseconds: 118_500, duration: 120, isExplicit: true), 118.5)
         XCTAssertEqual(PlayerResumePolicy.targetSeconds(milliseconds: 118_500, duration: 120, isExplicit: false), 0)
