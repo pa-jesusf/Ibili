@@ -2,6 +2,20 @@ import XCTest
 @testable import Ibili
 
 final class PlayerPictureInPictureTests: XCTestCase {
+    func testCastFallbackKeepsRestoreIdentityAndCannotReviveReplacedSession() {
+        var state = PlayerPictureInPictureState()
+        state.begin(.manual)
+        let original = state.sessionID
+        state.fallBackToFloating()
+        XCTAssertEqual(state.mode, .floating)
+        XCTAssertEqual(state.sessionID, original)
+        XCTAssertTrue(state.isRetainingSession)
+        state.willStop(replacing: true)
+        XCTAssertEqual(state.finish(), .replaced)
+        state.fallBackToFloating()
+        XCTAssertNil(state.mode)
+    }
+
     func testAutoPiPDefaultsAndIndependentRouteChoices() {
         let defaults = PlayerAutoPiPSettings()
         XCTAssertFalse(defaults.enabled(externalPlayback: false, mirrored: false))

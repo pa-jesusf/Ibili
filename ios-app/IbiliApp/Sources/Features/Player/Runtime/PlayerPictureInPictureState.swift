@@ -40,6 +40,10 @@ struct PlayerPictureInPictureState {
         restorationSucceeded = false
         sessionID = UUID()
     }
+    mutating func fallBackToFloating() {
+        guard mode == .manual, !isStopping else { return }
+        mode = .floating
+    }
     var shouldRestoreOnForeground: Bool { mode == .automatic && isRetainingSession && !isStopping }
     var shouldRestoreInterface: Bool { isRetainingSession && !isBeingReplaced }
     mutating func willStop(replacing: Bool = false) {

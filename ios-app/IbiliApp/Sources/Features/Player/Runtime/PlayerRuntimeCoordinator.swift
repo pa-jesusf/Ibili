@@ -23,6 +23,10 @@ final class PlayerRuntimeCoordinator: ObservableObject {
             return existing
         }
         let viewModel = PlayerViewModel(sessionID: routeID)
+        viewModel.pictureInPicture.onFloatingFallback = { [weak self] in
+            guard let self, self.pictureInPictureRouteID == routeID else { return }
+            self.floatingPlayer = self.viewModels[routeID]
+        }
         viewModels[routeID] = viewModel
         return viewModel
     }

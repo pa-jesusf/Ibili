@@ -12,7 +12,7 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
     @Published private(set) var isMirroring = false
     var isFloating: Bool { state.mode == .floating }
     var canHandOffCastPlayer: Bool {
-        isCasting && isFloating && !state.isStopping && pendingRestore == nil && source.superview == nil
+        isCasting && (isFloating || (isActive && castSource != nil)) && !state.isStopping && pendingRestore == nil && source.superview == nil
     }
     private var automatic = PlayerAutoPiPSettings()
     // A receiver owns the video during AirPlay. Its controls need the player,
@@ -28,6 +28,10 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
     private var allowsNativeSource = false
     private let inlineCover = UIView()
     private var controller: AVPictureInPictureController?
+    private var castSource: CastPictureInPictureSource?
+    var castTitle: () -> String = { "" }
+    var onCastPlayback: ((Bool) -> Void)?
+    var onFloatingFallback: (() -> Void)?
     private var possibleObservation: NSKeyValueObservation?
     private var state = PlayerPictureInPictureState()
     private var pendingRestore: ((Bool) -> Void)?
@@ -41,7 +45,15 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
         super.init()
         source.isUserInteractionEnabled = false
         source.playerLayer.videoGravity = .resizeAspect
-        source.onWindowChanged = { [weak self] in self?.completeRestoreIfReady() }
+        source.onWindowChanged = { [weak self] in
+            guard let self else { return }
+            if self.source.window != nil, self.isCasting { self.updateNativeSource() }
+            self.completeRestoreIfReady()
+        }
+        source.onLayout = { [weak self] in
+            guard let self else { return }
+            self.castSource?.layer.frame = self.source.bounds
+        }
         inlineCover.backgroundColor = .black
         inlineCover.isOpaque = true
         inlineCover.isUserInteractionEnabled = false
@@ -98,6 +110,7 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
             Task { @MainActor [weak self, weak player] in
                 guard let self, let player, self.observedPlayer === player, self.isCasting != external else { return }
                 self.isCasting = external
+                if !external, self.castSource != nil, self.isActive { self.restoreAndStop() }
                 self.updateNativeSource()
                 AppLog.debug("player", "外部视频播放状态变化", metadata: [
                     "externalPlayback": String(external), "floating": String(self.isFloating)
@@ -139,14 +152,30 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
     private func updateNativeSource() {
         // Never detach the layer while the system owns a PiP transition.
         guard !state.isRetainingSession || isFloating else { return }
-        guard allowsNativeSource, !isCasting, !isFloating, source.superview != nil, let player = observedPlayer else {
+        guard allowsNativeSource, !isFloating, source.superview != nil, let player = observedPlayer else {
             releaseNativeSource()
             return
         }
-        guard source.playerLayer.player !== player else { return }
-        source.playerLayer.player = player
-        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
-        controller = AVPictureInPictureController(playerLayer: source.playerLayer)
+        if isCasting {
+            guard castSource == nil else { return }
+            releaseNativeSource()
+            guard source.window != nil, onCastPlayback != nil,
+                  AVPictureInPictureController.isPictureInPictureSupported() else { return }
+            let cast = CastPictureInPictureSource { [weak self, weak player] playing in
+                guard let self, let player, self.observedPlayer === player,
+                      self.isActive, !self.state.isStopping else { return }
+                self.onCastPlayback?(playing)
+            }
+            guard let pip = cast.install(in: source, player: player, title: castTitle()) else { return }
+            castSource = cast
+            controller = pip
+        } else {
+            guard source.playerLayer.player !== player else { return }
+            releaseNativeSource()
+            source.playerLayer.player = player
+            guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+            controller = AVPictureInPictureController(playerLayer: source.playerLayer)
+        }
         controller?.delegate = self
         possibleObservation = controller?.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, change in
             guard let possible = change.newValue else { return }
@@ -165,6 +194,8 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
             controller?.stopPictureInPicture()
         }
         controller = nil
+        castSource?.layer.removeFromSuperlayer()
+        castSource = nil
         if source.playerLayer.player != nil { source.playerLayer.player = nil }
         if isPossible { isPossible = false }
     }
@@ -180,7 +211,16 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
     func startFloatingIfEnabled() {
         guard !state.isRetainingSession, observedPlayer != nil, source.superview != nil,
               automatic.enabled(externalPlayback: isCasting, mirrored: isMirroring) else { return }
-        begin(.floating)
+        minimize()
+    }
+
+    private func minimize() {
+        if (isCasting || isMirroring), isPossible, let controller, source.window != nil {
+            begin(.manual)
+            controller.startPictureInPicture()
+        } else {
+            begin(.floating)
+        }
     }
 
     func toggle(onMinimize: () -> Void) {
@@ -189,7 +229,7 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
         } else if observedPlayer != nil, isCasting || isMirroring {
             // A video receiver may own decoding. Keep that exact player and
             // proxy session alive even when AVKit cannot start a local PiP.
-            begin(.floating)
+            minimize()
             onMinimize()
         } else if let controller, controller.isPictureInPicturePossible {
             begin(.manual)
@@ -343,6 +383,13 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
         guard pictureInPictureController === controller, !isFloating else { return }
         isInlineCovered = false
         inlineCover.isHidden = true
+        if state.mode == .manual, !state.isStopping, isCasting || isMirroring {
+            state.fallBackToFloating()
+            releaseNativeSource()
+            onFloatingFallback?()
+            AppLog.warning("player", "投屏画中画启动失败，保留应用内小窗", metadata: ["error": error.localizedDescription])
+            return
+        }
         isActive = false
         let reason = state.finish(failed: true)
         updateNativeSource()
@@ -372,6 +419,11 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
 }
 
 private final class PictureInPictureSourceView: UIView {
+    var onLayout: (() -> Void)?
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
     var onWindowChanged: (() -> Void)?
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }

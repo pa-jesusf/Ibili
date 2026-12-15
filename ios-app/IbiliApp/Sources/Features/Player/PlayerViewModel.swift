@@ -156,6 +156,10 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
 
     init(sessionID: PlayerSessionID = PlayerSessionID(), initialPlayer: AVPlayer? = nil) {
         self.sessionID = sessionID
+        pictureInPicture.castTitle = { [weak self] in self?.lastLoadedItem?.title ?? "" }
+        pictureInPicture.onCastPlayback = { [weak self] playing in
+            self?.handleRemotePlaybackIntent(playing ? .play : .pause)
+        }
         if let initialPlayer {
             configureExternalPlayback(for: initialPlayer)
             setPlayer(initialPlayer)
