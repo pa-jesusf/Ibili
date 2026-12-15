@@ -295,9 +295,10 @@ struct FeedChromeToolbarContent<Tab: Hashable & Identifiable>: ToolbarContent {
     }
 }
 
-private struct FeedToolbarTabButton: View {
+struct FeedToolbarTabButton: View {
     let title: String
     let isSelected: Bool
+    var minimumSize: CGSize? = nil
     let action: () -> Void
 
     var body: some View {
@@ -307,6 +308,8 @@ private struct FeedToolbarTabButton: View {
                 .foregroundStyle(isSelected ? IbiliTheme.accent : IbiliTheme.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.78)
+                .frame(minWidth: minimumSize?.width, minHeight: minimumSize?.height)
+                .contentShape(Rectangle())
         }
         .tint(isSelected ? IbiliTheme.accent : IbiliTheme.textPrimary)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
