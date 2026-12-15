@@ -1,43 +1,38 @@
 import SwiftUI
 
-/// The native toolbar also hosts search on iPad. Keep the six categories in
-/// one group below it, with the same button labels as the home toolbar.
-struct SearchTypeBar: View {
+/// Keep the categories together when the system collapses trailing items.
+struct SearchTypeBar: ToolbarContent {
     @ObservedObject var vm: SearchViewModel
+    let availableWidth: CGFloat
     let onShowFilters: () -> Void
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var tabWidth: CGFloat = 48
 
-    var body: some View {
-        HStack(spacing: 8) {
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
             ViewThatFits(in: .horizontal) {
                 categories.fixedSize(horizontal: true, vertical: false)
                 scrollingCategories
             }
-            .modifier(SearchToolbarBackground())
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if vm.selectedType.hasFilters {
-                filterButton
-            } else if showsCount {
-                resultCount
-                    .padding(.horizontal, 14)
-                    .modifier(SearchToolbarBackground())
-            }
+            .frame(width: min(max(44, availableWidth), categoryWidth * CGFloat(SearchResultType.allCases.count) + 8))
         }
-        .padding(.horizontal, 12)
+        if vm.selectedType.hasFilters {
+            ToolbarItem(placement: .topBarTrailing) { filterButton }
+        }
+    }
+
+    private var categoryWidth: CGFloat {
+        max(44, tabWidth * (horizontalSizeClass == .regular ? 1.25 : 1))
     }
 
     private var categories: some View {
-        let width = max(44, tabWidth * (horizontalSizeClass == .regular ? 1.25 : 1))
-        return HStack(spacing: 0) {
+        HStack(spacing: 0) {
             ForEach(SearchResultType.allCases) { type in
                 FeedToolbarTabButton(
                     title: type.label,
                     isSelected: type == vm.selectedType,
-                    minimumSize: CGSize(width: width, height: 44)
+                    minimumSize: CGSize(width: categoryWidth, height: 44)
                 ) {
                     guard vm.selectedType != type else { return }
                     vm.selectedType = type
@@ -64,26 +59,10 @@ struct SearchTypeBar: View {
         }
     }
 
-    private var showsCount: Bool {
-        horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize && vm.totalResults > 0
-    }
-
-    private var resultCount: some View {
-        Text("约 \(BiliFormat.compactCount(vm.totalResults)) 个结果")
-            .font(.footnote)
-            .foregroundStyle(Color(uiColor: IbiliTheme.cardMetadataUIColor))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(minHeight: 44)
-    }
-
     private var filterButton: some View {
         let active = vm.filterSelection.isActive(for: vm.selectedType)
         return Button(action: onShowFilters) {
             HStack(spacing: 0) {
-                if showsCount {
-                    resultCount.padding(.leading, 14)
-                }
                 Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
                     .font(.title3.weight(.medium))
                     .foregroundStyle(active ? IbiliTheme.accent : IbiliTheme.textPrimary)
@@ -92,19 +71,8 @@ struct SearchTypeBar: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .modifier(SearchToolbarBackground())
+        .accessibilityHint("约 \(BiliFormat.compactCount(vm.totalResults)) 个结果")
         .accessibilityLabel("筛选与排序")
         .accessibilityValue(active ? "已筛选" : "未筛选")
-    }
-}
-
-private struct SearchToolbarBackground: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: Capsule())
-        } else {
-            content.background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().stroke(IbiliTheme.hairline, lineWidth: 0.5))
-        }
     }
 }

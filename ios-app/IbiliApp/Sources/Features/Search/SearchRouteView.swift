@@ -6,7 +6,7 @@ struct SearchRouteView: View {
     @StateObject private var vm = SearchViewModel()
 
     var body: some View {
-        SearchResultsView(vm: vm)
+        SearchResultsView(vm: vm, isPushed: true)
             .navigationTitle(keyword)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)

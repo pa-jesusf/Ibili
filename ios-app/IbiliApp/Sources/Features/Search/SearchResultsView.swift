@@ -7,8 +7,13 @@ struct SearchResultsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var router: DeepLinkRouter
     @Environment(\.horizontalSizeClass) private var hSizeClass
-    @ScaledMetric(relativeTo: .callout) private var scaledBarHeight: CGFloat = 40
-    private var barHeight: CGFloat { max(44, scaledBarHeight) }
+    var isPushed = false
+    @State private var contentWidth: CGFloat = 375
+    private var toolbarWidth: CGFloat {
+        // Leave room for the back button, filter, and iPad's inline search field.
+        let reserved: CGFloat = hSizeClass == .regular ? 360 : 100
+        return contentWidth - reserved - (isPushed ? 88 : 0)
+    }
     @State private var scrollState = FeedChromeScrollState()
     @State private var isShowingFilters = false
     @State private var pageInputText: String = ""
@@ -41,9 +46,9 @@ struct SearchResultsView: View {
         .overlay(alignment: .top) {
             FeedCollectionNavigationBackground(scrollState: scrollState)
         }
-        .overlay(alignment: .top) {
-            SearchTypeBar(vm: vm, onShowFilters: { isShowingFilters = true })
-                .frame(height: barHeight)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
+        .toolbar {
+            SearchTypeBar(vm: vm, availableWidth: toolbarWidth, onShowFilters: { isShowingFilters = true })
         }
         .sheet(isPresented: $isShowingFilters) {
             SearchFiltersSheet(vm: vm)
@@ -74,9 +79,7 @@ struct SearchResultsView: View {
                 layout: .grid(
                     columns: cols,
                     horizontalInset: hPad,
-                    // UIKit adjusts for the native bars. The pinned type bar
-                    // belongs to the grid so the first row is fully tappable.
-                    topInset: barHeight + 8,
+                    topInset: 8,
                     bottomInset: 8,
                     interitemSpacing: spacing,
                     rowSpacing: 14,

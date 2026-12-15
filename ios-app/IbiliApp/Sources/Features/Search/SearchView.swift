@@ -16,7 +16,7 @@ struct SearchView: View {
             }
         }
         .background(IbiliTheme.background)
-        .modifier(SearchBarVisibility())
+        .modifier(SearchBarVisibility(showsResults: vm.hasActiveSubmittedQuery))
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -27,9 +27,12 @@ struct SearchView: View {
 }
 
 private struct SearchBarVisibility: ViewModifier {
+    let showsResults: Bool
+
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone {
-            content.toolbar(.hidden, for: .navigationBar)
+            content.searchPresentationToolbarBehavior(.avoidHidingContent)
+                .toolbar(showsResults ? .visible : .hidden, for: .navigationBar)
         } else if #available(iOS 17.1, *) {
             content.searchPresentationToolbarBehavior(.avoidHidingContent)
         } else {
