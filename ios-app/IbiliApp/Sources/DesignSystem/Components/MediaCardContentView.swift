@@ -302,7 +302,8 @@ final class MediaCardContentView: UIView {
         guard let model else { return }
         let layout = Self.layout(width: targetWidth, model: model)
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        IbiliTheme.backgroundUIColor.resolvedColor(with: traitCollection).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let panel = traitCollection.userInterfaceStyle == .dark ? IbiliTheme.backgroundUIColor : IbiliTheme.surfaceUIColor
+        panel.resolvedColor(with: traitCollection).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         let configuration = ExtendedCoverBackdrop.Configuration(panelAspectRatio: layout.infoHeight / targetWidth,
                                                                 titleInsetRatio: (layout.titleFrame.minY + 4 - layout.coverHeight) / targetWidth,
                                                                 red: red, green: green, blue: blue)

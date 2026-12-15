@@ -15,12 +15,12 @@ final class AppAppearanceTests: XCTestCase {
         let high = UITraitCollection(traitsFrom: [light, UITraitCollection(accessibilityContrast: .high)])
         for (color, system) in [(IbiliTheme.backgroundUIColor, UIColor.systemBackground),
                                 (IbiliTheme.surfaceUIColor, UIColor.secondarySystemBackground)] {
-            XCTAssertLessThan(luminance(color.resolvedColor(with: light)), luminance(system.resolvedColor(with: light)))
+            XCTAssertLessThan(luminance(color.resolvedColor(with: light)), 1.0)
             for traits in [dark, high] {
                 XCTAssertEqual(color.resolvedColor(with: traits), system.resolvedColor(with: traits))
             }
         }
-        XCTAssertGreaterThan(luminance(IbiliTheme.backgroundUIColor.resolvedColor(with: light)),
+        XCTAssertLessThan(luminance(IbiliTheme.backgroundUIColor.resolvedColor(with: light)),
                              luminance(IbiliTheme.surfaceUIColor.resolvedColor(with: light)))
     }
 

@@ -23,7 +23,7 @@ enum IbiliTheme {
     // Resolve the page and card colors in the same traits as the artwork.
     // Keep the system's dark and increased-contrast palettes intact.
     static let backgroundUIColor = adaptiveBackground(.systemBackground, light: (242, 243, 245))
-    static let surfaceUIColor = adaptiveBackground(.secondarySystemBackground, light: (230, 232, 236))
+    static let surfaceUIColor = adaptiveBackground(.secondarySystemBackground, light: (248, 249, 251))
     static let background = Color(uiColor: backgroundUIColor)
     static let surface = Color(uiColor: surfaceUIColor)
     static let textPrimary = Color.primary
