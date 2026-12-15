@@ -26,7 +26,9 @@ struct SearchLandingView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .overlay { NavigationTopFade() }
+        .overlay(alignment: .top) {
+            FeedNavigationBackgroundOverlay(collapseProgress: 0)
+        }
     }
 
     // MARK: - History

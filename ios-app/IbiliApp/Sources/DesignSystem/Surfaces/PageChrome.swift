@@ -1,37 +1,45 @@
 import SwiftUI
 
-/// Use the actual inset of this column, including the tab bar, navigation bar
-/// and any pinned controls. The last few points fall inside the grid's gutter.
-struct NavigationTopFade: View {
-    var pinnedHeight: CGFloat = 0
-    var strength: CGFloat = 1
+/// Keep the full fade anchored to the top edge, independent of toolbar height.
+/// The overlay never reserves space in the scrollable content.
+struct FeedNavigationBackgroundOverlay: View {
+    let collapseProgress: CGFloat
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        GeometryReader { proxy in
-            let inset = proxy.safeAreaInsets.top
-            let height = inset + pinnedHeight + 8
-            let fadeStart = pinnedHeight > 0 ? max(0, 1 - 26 / height) : 0.44
-            Rectangle()
-                .fill(.thinMaterial)
-                .overlay(IbiliTheme.background.opacity(reduceTransparency ? 1 : 0.62))
+        let p = min(1, max(0, collapseProgress))
+        ZStack(alignment: .top) {
+            backdrop
                 .mask {
                     LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: fadeStart),
-                            .init(color: .black.opacity(0.64), location: fadeStart + (1 - fadeStart) * 0.45),
-                            .init(color: .clear, location: 1)
-                        ],
+                        colors: [.black.opacity(0.96), .black.opacity(0.62), .black.opacity(0.18), .clear],
                         startPoint: .top, endPoint: .bottom
                     )
                 }
-                .frame(height: height)
-                .offset(y: -inset)
-                .opacity(strength)
+            LinearGradient(
+                colors: [
+                    IbiliTheme.background.opacity(0.18 + p * 0.12),
+                    IbiliTheme.background.opacity(0.08 + p * 0.06),
+                    IbiliTheme.background.opacity(0.02),
+                    .clear
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: FeedSegmentedHeaderMetrics.expandedHeight + 24, alignment: .top)
+        .ignoresSafeArea(edges: .top)
+        .opacity(0.64 + p * 0.26)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var backdrop: some View {
+        if reduceTransparency {
+            IbiliTheme.background
+        } else {
+            Rectangle().fill(.ultraThinMaterial)
+        }
     }
 }
 
@@ -148,7 +156,7 @@ struct FeedCollectionChrome<Tab: Hashable & Identifiable, Content: View>: View {
     }
 }
 
-private struct FeedCollectionNavigationBackground: View {
+struct FeedCollectionNavigationBackground: View {
     @ObservedObject var scrollState: FeedChromeScrollState
 
     var body: some View {

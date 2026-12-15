@@ -156,14 +156,6 @@ struct ScrollOffsetCollapseDriver: ViewModifier {
     }
 }
 
-struct FeedNavigationBackgroundOverlay: View {
-    let collapseProgress: CGFloat
-
-    var body: some View {
-        NavigationTopFade(strength: 0.70 + min(1, max(0, collapseProgress)) * 0.30)
-    }
-}
-
 /// Custom large-title header used by feed-style tabs (Home, Dynamic).
 ///
 /// SwiftUI's stock navigation bar renders the trailing toolbar items

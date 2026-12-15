@@ -9,6 +9,7 @@ struct SearchResultsView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @ScaledMetric(relativeTo: .callout) private var scaledBarHeight: CGFloat = 40
     private var barHeight: CGFloat { max(44, scaledBarHeight) }
+    @State private var scrollState = FeedChromeScrollState()
     @State private var isShowingFilters = false
     @State private var pageInputText: String = ""
     @State private var isPageInputPresented: Bool = false
@@ -37,7 +38,9 @@ struct SearchResultsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(IbiliTheme.background.ignoresSafeArea())
-        .overlay { NavigationTopFade(pinnedHeight: barHeight) }
+        .overlay(alignment: .top) {
+            FeedCollectionNavigationBackground(scrollState: scrollState)
+        }
         .overlay(alignment: .top) {
             SearchTypeBar(vm: vm, onShowFilters: { isShowingFilters = true })
                 .frame(height: barHeight)
@@ -82,6 +85,7 @@ struct SearchResultsView: View {
                 footer: { AnyView(searchPaginationBar.padding(.horizontal, hPad).padding(.bottom, 20)) },
                 scrollToTopSignal: scrollToTopSignal,
                 prefetchThreshold: 8,
+                scrollState: scrollState,
                 onOpen: openResult,
                 onPrefetch: { items, width in
                     prefetchCovers(items, cardWidth: width)
