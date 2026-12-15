@@ -5,6 +5,7 @@ import Foundation
 /// AVPlayer plus engine telemetry that the view-model writes to AppLog.
 struct EnginePreparation {
     let item: AVPlayerItem
+    var hasCastDanmaku = false
     let logSummary: [String: String]
     let totalElapsedMs: Int
     let release: @MainActor () -> Void
@@ -21,7 +22,8 @@ struct EnginePreparation {
 /// player-view rewrite.
 @MainActor
 protocol PlaybackEngine: AnyObject {
-    func makeItem(for source: PlayUrlDTO, startSeconds: Double, automatic: Bool) async throws -> EnginePreparation
+    func makeItem(for source: PlayUrlDTO, startSeconds: Double, automatic: Bool,
+                  danmaku: CastDanmakuTrack?) async throws -> EnginePreparation
     /// Released when the player view disappears (or quality is being
     /// switched to a fresh source). Implementations must idempotently
     /// release any proxy tokens, sockets, or disk cache they hold.

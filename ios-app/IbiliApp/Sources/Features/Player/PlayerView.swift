@@ -825,7 +825,9 @@ struct PlayerView: View {
             deferredDetailMountWork = nil
             PlayerViewLifecycleController.handleDisappear(viewModel: vm)
         }
+        .onChange(of: settings.castDanmaku) { _ in vm.refreshCastDanmaku() }
         .onChange(of: settings.danmakuEnabled) { newValue in
+            vm.refreshCastDanmaku()
             // Surface a one-shot reminder the first few times the user
             // enables danmaku — long-press to send is otherwise hidden.
             // Users can disable this from 设置 once they've internalised

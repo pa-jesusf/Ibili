@@ -19,6 +19,22 @@ final class HLSPlaylistBuilderTests: XCTestCase {
         videoMetadata: nil
     )
 
+    func testCastCuesSurviveSeekingAcrossBoundariesAndEscapeMarkup() async {
+        let track = CastDanmakuTrack(blockLevel: 0) { _ in
+            ["<A> & B", "<A> & B", "二\n行", "超量"].map {
+                DanmakuItemDTO(timeSec: 3.5, mode: 1, color: 0, fontSize: 25, text: $0)
+            }
+        }
+        for start in [0.0, 4.0] {
+            let data = await track.webVTT(from: start, to: start + 4, duration: 8)
+            let body = String(decoding: data, as: UTF8.self)
+            XCTAssertTrue(body.hasPrefix("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0"))
+            XCTAssertTrue(body.contains("00:00:03.000 --> 00:00:06.000"))
+            XCTAssertTrue(body.contains("&lt;A&gt; &amp; B\n二 行"))
+            XCTAssertFalse(body.contains("超量"))
+        }
+    }
+
     // MARK: - Master
 
     func testMasterWithSeparateAudioEmitsAudioMediaAndStreamInfWithGroup() {
@@ -29,6 +45,7 @@ final class HLSPlaylistBuilderTests: XCTestCase {
             videoMediaPath: "video.m3u8",
             audioMediaPath: "audio.m3u8"
         )
+        XCTAssertFalse(master.contains("SUBTITLES"))
         XCTAssertTrue(master.hasPrefix("#EXTM3U\n"))
         XCTAssertTrue(master.contains("#EXT-X-VERSION:7"))
         XCTAssertTrue(master.contains("#EXT-X-INDEPENDENT-SEGMENTS"))

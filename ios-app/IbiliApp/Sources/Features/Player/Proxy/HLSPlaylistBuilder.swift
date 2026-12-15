@@ -47,7 +47,8 @@ enum HLSPlaylistBuilder {
                            audioCodec: String = "",
                            videoResolutionHint: (Int, Int)? = nil,
                            videoRangeHint: String? = nil,
-                           frameRateHint: String? = nil) -> String {
+                           frameRateHint: String? = nil,
+                           includeDanmaku: Bool = false) -> String {
         let hasSeparateAudio = audioProbe != nil && audioMediaPath != nil
         var lines: [String] = [
             "#EXTM3U",
@@ -57,6 +58,9 @@ enum HLSPlaylistBuilder {
         if hasSeparateAudio, let audioMediaPath {
             let mediaAttrs = #"TYPE=AUDIO,GROUP-ID="aud",NAME="default",DEFAULT=YES,AUTOSELECT=YES,URI="\#(audioMediaPath)""#
             lines.append("#EXT-X-MEDIA:\(mediaAttrs)")
+        }
+        if includeDanmaku {
+            lines.append(#"#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="dm",NAME="弹幕",LANGUAGE="zh-Hans",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO,URI="danmaku.m3u8""#)
         }
         let measured = measuredBandwidths(videoProbe: videoProbe, audioProbe: audioProbe)
         let bw = measured?.peak ?? videoBandwidthHint ?? fallbackBandwidth
@@ -87,6 +91,7 @@ enum HLSPlaylistBuilder {
         if hasSeparateAudio {
             streamAttrs += #",AUDIO="aud""#
         }
+        if includeDanmaku { streamAttrs += #",SUBTITLES="dm""# }
         lines.append("#EXT-X-STREAM-INF:\(streamAttrs)")
         lines.append(videoMediaPath)
         return lines.joined(separator: "\n") + "\n"

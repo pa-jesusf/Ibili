@@ -237,6 +237,7 @@ final class AppSettings: ObservableObject {
         PlayerAutoPiPSettings(normal: autoPiP, casting: autoPiPCasting)
     }
 
+    @AppStorage("ibili.player.castDanmaku") var castDanmaku = false
     @AppStorage("ibili.player.danmakuEnabled") var danmakuEnabled: Bool = true
     /// Show a transient "长按可发送弹幕" hint when danmaku is enabled.
     /// Off ⇒ user has acknowledged it and doesn't want to be reminded.

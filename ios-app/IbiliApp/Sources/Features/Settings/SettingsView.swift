@@ -132,6 +132,10 @@ struct SettingsView: View {
                     }
                 }
                 Toggle("显示弹幕", isOn: $settings.danmakuEnabled)
+                Toggle(isOn: $settings.castDanmaku) {
+                    Text("投屏弹幕（实验性）")
+                    Text("下次打开在线视频时生效。通过字幕显示精选弹幕，需接收端支持。")
+                }
                 Toggle("启用弹幕时显示发送提示", isOn: $settings.showDanmakuSendHint)
                 if settings.danmakuEnabled {
                     VStack(alignment: .leading) {
@@ -266,7 +270,7 @@ struct SettingsView: View {
             } header: {
                 Text("自动小窗")
             } footer: {
-                Text("播放视频时，离开播放页后在应用内显示小窗。视频直投时由电视继续播放。切到其他应用时，系统会在支持的情况下开启画中画。")
+                Text("离开播放页时，普通播放使用应用内小窗。投屏优先使用系统画中画，电视继续播放，手机显示投屏状态。系统不支持时保留应用内小窗。")
             }
 
             Section {

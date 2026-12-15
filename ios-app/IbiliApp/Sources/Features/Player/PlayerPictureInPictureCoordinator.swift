@@ -8,7 +8,10 @@ import SwiftUI
 final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @preconcurrency AVPictureInPictureControllerDelegate {
     @Published private(set) var isPossible = false
     @Published private(set) var isActive = false
-    @Published private(set) var isCasting = false
+    var onCastingChanged: (() -> Void)?
+    @Published private(set) var isCasting = false {
+        didSet { if isCasting != oldValue { onCastingChanged?() } }
+    }
     @Published private(set) var isMirroring = false
     var isFloating: Bool { state.mode == .floating }
     var canHandOffCastPlayer: Bool {

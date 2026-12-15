@@ -8,7 +8,8 @@ import Darwin
 /// registered playback tokens.
 ///
 /// Routes (`<token>` is registered via `register(...)`):
-/// * GET/HEAD /play/<token>/{master,video,audio}.m3u8
+/// * GET/HEAD /play/<token>/{master,video,audio,danmaku}.m3u8
+/// * GET/HEAD /play/<token>/danmaku/<index>.vtt
 /// * GET/HEAD /play/<token>/{video,audio}/{init.mp4,<index>.m4s}
 ///
 /// All upstream requests carry the right UA + Referer; failed segment
@@ -38,6 +39,7 @@ final class LocalHLSProxy: @unchecked Sendable {
         let videoHeightHint: Int?
         let videoFrameRateHint: String?
         let videoRangeHint: String?
+        var danmaku: CastDanmakuTrack? = nil
 
         var videoResolutionHint: (Int, Int)? {
             guard let videoWidthHint, let videoHeightHint else { return nil }
@@ -126,6 +128,7 @@ final class LocalHLSProxy: @unchecked Sendable {
     private final class RuntimeSource: @unchecked Sendable {
         let source: Source
         let masterPlaylist: String
+        let danmaku: CastDanmakuPlaylist?
         let videoPlaylist: String
         let audioPlaylist: String?
         let sharedMediaTargetDuration: Int
@@ -179,12 +182,16 @@ final class LocalHLSProxy: @unchecked Sendable {
                 audioCodec: source.audioCodec,
                 videoResolutionHint: source.videoResolutionHint,
                 videoRangeHint: source.videoRangeHint,
-                frameRateHint: source.videoFrameRateHint
+                frameRateHint: source.videoFrameRateHint,
+                includeDanmaku: source.danmaku != nil
             )
             let videoPlan = HLSPlaylistBuilder.makeMediaPlan(
                 probe: source.videoProbe,
                 targetDurationOverride: sharedMediaTargetDuration
             )
+            self.danmaku = source.danmaku.map {
+                CastDanmakuPlaylist(plan: videoPlan, timescale: source.videoProbe.index.timescale, track: $0)
+            }
             self.video = Track(urls: source.videoCandidates, bytes: source.videoTotalBytes,
                 head: source.videoHeadCache, validator: source.videoValidator, plan: videoPlan,
                 scale: source.videoProbe.index.timescale, source: source)
@@ -779,6 +786,7 @@ final class LocalHLSProxy: @unchecked Sendable {
         if parts.count == 3 {
             let body: String?
             switch parts[2] {
+            case "danmaku.m3u8": body = source.danmaku?.manifest
             case "master.m3u8": body = source.masterPlaylist
             case "video.m3u8": body = source.videoPlaylist
             case "audio.m3u8": body = source.audioPlaylist
@@ -790,6 +798,11 @@ final class LocalHLSProxy: @unchecked Sendable {
             }
             respondBinary(conn: conn, status: 200, body: Data(body.utf8),
                           contentType: "application/vnd.apple.mpegurl", headOnly: headOnly)
+            return
+        }
+        if parts[2] == "danmaku", parts[3].hasSuffix(".vtt"),
+           let index = Int(parts[3].dropLast(4)), let data = await source.danmaku?.segment(index) {
+            respondBinary(conn: conn, status: 200, body: data, contentType: "text/vtt; charset=utf-8", headOnly: headOnly)
             return
         }
         guard let kind = HLSPlaylistBuilder.Track(rawValue: String(parts[2])),

@@ -20,7 +20,8 @@ final class HLSProxyEngine: PlaybackEngine {
 
     private init() {}
 
-    func makeItem(for source: PlayUrlDTO, startSeconds: Double, automatic: Bool) async throws -> EnginePreparation {
+    func makeItem(for source: PlayUrlDTO, startSeconds: Double, automatic: Bool,
+                  danmaku: CastDanmakuTrack?) async throws -> EnginePreparation {
         let totalStart = CFAbsoluteTimeGetCurrent()
         let videoURLs = Self.validURLs(primary: source.url, backups: source.backupUrls)
         guard !videoURLs.isEmpty else {
@@ -74,7 +75,8 @@ final class HLSProxyEngine: PlaybackEngine {
             videoWidthHint: source.videoWidth,
             videoHeightHint: source.videoHeight,
             videoFrameRateHint: source.videoFrameRate,
-            videoRangeHint: source.videoRange
+            videoRangeHint: source.videoRange,
+            danmaku: videoURLs[0].isFileURL ? nil : danmaku
         )
         let masterURL = try await LocalHLSProxy.shared.register(token: token, source: registered)
         liveTokens.insert(token)
@@ -115,6 +117,7 @@ final class HLSProxyEngine: PlaybackEngine {
         }
         return EnginePreparation(
             item: item,
+            hasCastDanmaku: registered.danmaku != nil,
             logSummary: summary,
             totalElapsedMs: totalMs,
             release: { [weak self] in

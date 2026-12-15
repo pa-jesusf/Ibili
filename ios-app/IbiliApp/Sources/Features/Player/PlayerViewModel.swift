@@ -120,7 +120,10 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     /// Preparation backing the currently visible player. Stored so a
     /// later low->high upgrade can release the old proxy token without
     /// tearing down the newly-promoted stream.
-    private var activePreparation: EnginePreparation?
+    private var castSelection: Task<Void, Never>?
+    private var activePreparation: EnginePreparation? {
+        didSet { castSelection?.cancel() }
+    }
     private let sessionID: PlayerSessionID
     private var behaviorState = PlayerSessionBehaviorState()
     private var playbackIntentRevision = UUID()
@@ -156,6 +159,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
 
     init(sessionID: PlayerSessionID = PlayerSessionID(), initialPlayer: AVPlayer? = nil) {
         self.sessionID = sessionID
+        pictureInPicture.onCastingChanged = { [weak self] in self?.refreshCastDanmaku() }
         pictureInPicture.castTitle = { [weak self] in self?.lastLoadedItem?.title ?? "" }
         pictureInPicture.onCastPlayback = { [weak self] playing in
             self?.handleRemotePlaybackIntent(playing ? .play : .pause)
@@ -1007,11 +1011,55 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     /// disable PiP to force its window closed.
     var isPictureInPictureActive: Bool { behaviorState.pictureInPictureIsActive }
 
-    private func prepareMedia(_ info: PlayUrlDTO, start: Double?) async throws -> EnginePreparation {
+    func refreshCastDanmaku() {
+        castSelection?.cancel()
+        guard !isClosing, isVideoReady, let prep = activePreparation, prep.hasCastDanmaku else { return }
+        let settings = AppSettings.shared
+        let enabled = pictureInPicture.isCasting && settings.castDanmaku && settings.danmakuEnabled
+        castSelection = Task { [weak self, item = prep.item] in
+            do {
+                guard let group = try await item.asset.loadMediaSelectionGroup(for: .legible),
+                      !Task.isCancelled, let self, !self.isClosing,
+                      self.activePreparation?.item === item, self.player?.currentItem === item,
+                      let option = group.options.first else { return }
+                // The proxy authors exactly one legible rendition. Do not
+                // touch other subtitle selections when the receiver leaves.
+                if enabled {
+                    item.select(option, in: group)
+                } else if item.currentMediaSelection.selectedMediaOption(in: group) == option {
+                    item.select(nil, in: group)
+                }
+                AppLog.debug("player", "投屏弹幕轨道", metadata: ["enabled": String(enabled)])
+            } catch {
+                if !Task.isCancelled { AppLog.warning("player", "无法加载投屏字幕", metadata: ["error": error.localizedDescription]) }
+            }
+        }
+    }
+
+    private func makeCastDanmaku(cid: Int64) -> CastDanmakuTrack? {
+        guard cid > 0, AppSettings.shared.castDanmaku else { return nil }
+        return CastDanmakuTrack(blockLevel: AppSettings.shared.resolvedDanmakuBlockLevel()) { [weak pageCache] index in
+            let cached = await MainActor.run { [weak pageCache] in
+                pageCache?.danmaku(for: cid) ?? pageCache?.danmakuSegment(cid: cid, segmentIndex: index)
+            }
+            if let cached { return cached }
+            do {
+                return try await CoreClient.shared.perform(priority: .utility) { core in
+                    try core.danmakuSegment(cid: cid, segmentIndex: index).items
+                }
+            } catch {
+                AppLog.warning("player", "投屏弹幕分段加载失败", metadata: ["segment": String(index)])
+                return []
+            }
+        }
+    }
+
+    private func prepareMedia(_ info: PlayUrlDTO, start: Double?, nextCID: Int64? = nil) async throws -> EnginePreparation {
         let position = start ?? PlayerResumePolicy.targetSeconds(milliseconds: pendingResumeMs ?? 0,
             duration: Double(info.durationMs) / 1000, isExplicit: pendingResumeIsLocal || lastLoadedItem?.resumePositionMs != nil)
         return try await engine.makeItem(for: info, startSeconds: position.isFinite ? max(0, position) : 0,
-                                         automatic: cdnSelection == MediaCDNService.auto.rawValue)
+                                         automatic: cdnSelection == MediaCDNService.auto.rawValue,
+                                         danmaku: makeCastDanmaku(cid: nextCID ?? cid))
     }
 
     private var shouldOwnExternalPlayback: Bool {
@@ -1921,6 +1969,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                         self.setExternalPlaybackAllowed(self.shouldOwnExternalPlayback)
                     }
                     self.isVideoReady = true
+                    self.refreshCastDanmaku()
                     self.configureInteractiveVideo()
                     if starting {
                         self.applyPlaybackIntent(to: player)
@@ -2154,7 +2203,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         if let graph = info.interaction?.graphVersion, graph != activeInteractiveInfo?.graphVersion {
             throw InteractiveVideoCoordinator.StoryError("剧情图已更新，请重新打开视频")
         }
-        let prep = try await prepareMedia(info, start: nil)
+        let prep = try await prepareMedia(info, start: nil, nextCID: nextCID)
         guard !isClosing, !Task.isCancelled, loadGeneration == generation,
               self.player === player, player.currentItem === outgoing else { prep.release(); return false }
         stopHeartbeat()
@@ -2192,6 +2241,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         }
         observeItemStatus(prep.item, generation: generation)
         isVideoReady = true
+        refreshCastDanmaku()
         errorText = nil
         return true
     }

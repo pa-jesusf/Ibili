@@ -39,7 +39,9 @@ final class HLSProxyListenerTests: XCTestCase {
             videoProbe: probe, audioProbe: probe, videoHeadCache: nil, audioHeadCache: nil,
             videoTotalBytes: Int64(body.count), audioTotalBytes: Int64(body.count), videoBandwidthHint: nil,
             videoCodec: "", audioCodec: "", videoWidthHint: nil, videoHeightHint: nil,
-            videoFrameRateHint: nil, videoRangeHint: nil)
+            videoFrameRateHint: nil, videoRangeHint: nil, danmaku: CastDanmakuTrack(blockLevel: 0) { _ in
+                [DanmakuItemDTO(timeSec: 1, mode: 1, color: 0, fontSize: 25, text: "电视弹幕")]
+            })
         let master = try await proxy.register(token: token, source: source)
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
@@ -47,6 +49,15 @@ final class HLSProxyListenerTests: XCTestCase {
         let segment = try XCTUnwrap(String(decoding: playlist, as: UTF8.self).split(separator: "\n").first { $0.hasPrefix("video/") })
         let url = try XCTUnwrap(URL(string: String(segment), relativeTo: master)?.absoluteURL)
         let base = master.deletingLastPathComponent()
+        let (masterData, _) = try await session.data(from: master)
+        XCTAssertTrue(String(decoding: masterData, as: UTF8.self).contains(#"SUBTITLES="dm""#))
+        let (subtitles, _) = try await session.data(from: base.appendingPathComponent("danmaku.m3u8"))
+        XCTAssertTrue(String(decoding: subtitles, as: UTF8.self).contains("danmaku/0.vtt"))
+        let (vtt, subtitleResponse) = try await session.data(from: base.appendingPathComponent("danmaku/0.vtt"))
+        XCTAssertEqual(subtitleResponse.mimeType, "text/vtt")
+        XCTAssertTrue(String(decoding: vtt, as: UTF8.self).contains("电视弹幕"))
+        let (_, invalidSubtitle) = try await session.data(from: base.appendingPathComponent("danmaku/-1.vtt"))
+        XCTAssertEqual((invalidSubtitle as? HTTPURLResponse)?.statusCode, 404)
         let (initialization, _) = try await session.data(from: base.appendingPathComponent("video/init.mp4"))
         XCTAssertEqual(initialization, body.prefix(1024))
         let (_, missing) = try await session.data(from: base.appendingPathComponent("video/1.m4s"))
