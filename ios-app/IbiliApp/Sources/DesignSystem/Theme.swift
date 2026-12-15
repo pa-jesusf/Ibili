@@ -20,10 +20,24 @@ enum IbiliTheme {
     static let refreshIndicatorUIColor = accentUIColor
     static let hairline = Color.primary.opacity(0.10)
     static let subtleFill = Color(uiColor: .quaternarySystemFill)
-    static let background = Color(.systemBackground)
-    static let surface = Color(.secondarySystemBackground)
+    // Resolve the page and card colors in the same traits as the artwork.
+    // Keep the system's dark and increased-contrast palettes intact.
+    static let backgroundUIColor = adaptiveBackground(.systemBackground, light: (242, 243, 245))
+    static let surfaceUIColor = adaptiveBackground(.secondarySystemBackground, light: (230, 232, 236))
+    static let background = Color(uiColor: backgroundUIColor)
+    static let surface = Color(uiColor: surfaceUIColor)
     static let textPrimary = Color.primary
     static let textSecondary = Color.secondary
+
+    private static func adaptiveBackground(_ system: UIColor, light: (CGFloat, CGFloat, CGFloat)) -> UIColor {
+        let soft = UIColor(red: light.0 / 255, green: light.1 / 255, blue: light.2 / 255, alpha: 1)
+        return UIColor { traits in
+            if traits.userInterfaceStyle == .dark || traits.accessibilityContrast == .high {
+                return system.resolvedColor(with: traits)
+            }
+            return soft
+        }
+    }
 }
 
 /// Centralized glass surface. iOS 26+ uses the new liquid-glass material; older

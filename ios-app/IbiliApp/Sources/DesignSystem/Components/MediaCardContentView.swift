@@ -22,9 +22,8 @@ final class MediaCardContentView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        let surfaceColor = UIColor.secondarySystemBackground
         isOpaque = true
-        backgroundColor = surfaceColor
+        backgroundColor = IbiliTheme.surfaceUIColor
         layer.cornerCurve = .continuous
         layer.masksToBounds = true
         layer.borderWidth = 1 / UIScreen.main.scale
@@ -303,7 +302,7 @@ final class MediaCardContentView: UIView {
         guard let model else { return }
         let layout = Self.layout(width: targetWidth, model: model)
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        UIColor.systemBackground.resolvedColor(with: traitCollection).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        IbiliTheme.backgroundUIColor.resolvedColor(with: traitCollection).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         let configuration = ExtendedCoverBackdrop.Configuration(panelAspectRatio: layout.infoHeight / targetWidth,
                                                                 titleInsetRatio: (layout.titleFrame.minY + 4 - layout.coverHeight) / targetWidth,
                                                                 red: red, green: green, blue: blue)

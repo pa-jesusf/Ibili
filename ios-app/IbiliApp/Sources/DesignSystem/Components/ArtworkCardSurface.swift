@@ -83,6 +83,7 @@ private struct ArtworkBackdropView: View {
     let geometry: GeometryProxy
     let style: ExtendedCoverBackdrop.SurfaceStyle
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var prepared: PreparedArtwork?
 
     private struct Source: Hashable {
@@ -120,9 +121,12 @@ private struct ArtworkBackdropView: View {
                           x: aligned(frame.minX), y: aligned(frame.minY), width: aligned(frame.width), height: aligned(frame.height))
         }
         guard !sources.isEmpty else { return nil }
-        let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+        let traits = UITraitCollection(traitsFrom: [
+            UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light),
+            UITraitCollection(accessibilityContrast: contrast == .increased ? .high : .normal)
+        ])
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        let background = style == .ambient ? UIColor.secondarySystemBackground : UIColor.systemBackground
+        let background = style == .ambient ? IbiliTheme.surfaceUIColor : IbiliTheme.backgroundUIColor
         background.resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         return Request(sources: sources, configuration: .init(width: aligned(size.width), height: aligned(size.height),
                                                              style: style, red: red, green: green, blue: blue))

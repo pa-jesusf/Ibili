@@ -9,11 +9,27 @@ final class AppAppearanceTests: XCTestCase {
         XCTAssertEqual(AppAppearance.dark.colorScheme, .dark)
     }
 
+    func testLightSurfacesAreSofterAndDarkAndHighContrastKeepSystemColors() {
+        let light = UITraitCollection(userInterfaceStyle: .light)
+        let dark = UITraitCollection(userInterfaceStyle: .dark)
+        let high = UITraitCollection(traitsFrom: [light, UITraitCollection(accessibilityContrast: .high)])
+        for (color, system) in [(IbiliTheme.backgroundUIColor, UIColor.systemBackground),
+                                (IbiliTheme.surfaceUIColor, UIColor.secondarySystemBackground)] {
+            XCTAssertLessThan(luminance(color.resolvedColor(with: light)), luminance(system.resolvedColor(with: light)))
+            for traits in [dark, high] {
+                XCTAssertEqual(color.resolvedColor(with: traits), system.resolvedColor(with: traits))
+            }
+        }
+        XCTAssertGreaterThan(luminance(IbiliTheme.backgroundUIColor.resolvedColor(with: light)),
+                             luminance(IbiliTheme.surfaceUIColor.resolvedColor(with: light)))
+    }
+
     func testAccentTextContrastOnPageAndGroupedSurfaces() {
         for style in [UIUserInterfaceStyle.dark, .light] {
             let traits = UITraitCollection(userInterfaceStyle: style)
             let ink = luminance(IbiliTheme.accentUIColor.resolvedColor(with: traits))
-            for surface in [UIColor.systemBackground, .secondarySystemBackground] {
+            for surface in [UIColor.systemBackground, .secondarySystemBackground,
+                            IbiliTheme.backgroundUIColor, IbiliTheme.surfaceUIColor] {
                 let paper = luminance(surface.resolvedColor(with: traits))
                 XCTAssertGreaterThanOrEqual((max(ink, paper) + 0.05) / (min(ink, paper) + 0.05), 4.5)
             }
