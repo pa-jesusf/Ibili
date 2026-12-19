@@ -48,7 +48,8 @@ enum HLSPlaylistBuilder {
                            videoResolutionHint: (Int, Int)? = nil,
                            videoRangeHint: String? = nil,
                            frameRateHint: String? = nil,
-                           includeDanmaku: Bool = false) -> String {
+                           includeDanmaku: Bool = false,
+                           startSeconds: Double = 0) -> String {
         let hasSeparateAudio = audioProbe != nil && audioMediaPath != nil
         var lines: [String] = [
             "#EXTM3U",
@@ -56,7 +57,8 @@ enum HLSPlaylistBuilder {
             "#EXT-X-INDEPENDENT-SEGMENTS",
         ]
         if hasSeparateAudio, let audioMediaPath {
-            let mediaAttrs = #"TYPE=AUDIO,GROUP-ID="aud",NAME="default",DEFAULT=YES,AUTOSELECT=YES,URI="\#(audioMediaPath)""#
+            let mediaPath = playlistPath(audioMediaPath, startSeconds: startSeconds)
+            let mediaAttrs = #"TYPE=AUDIO,GROUP-ID="aud",NAME="default",DEFAULT=YES,AUTOSELECT=YES,URI="\#(mediaPath)""#
             lines.append("#EXT-X-MEDIA:\(mediaAttrs)")
         }
         if includeDanmaku {
@@ -93,8 +95,13 @@ enum HLSPlaylistBuilder {
         }
         if includeDanmaku { streamAttrs += #",SUBTITLES="dm""# }
         lines.append("#EXT-X-STREAM-INF:\(streamAttrs)")
-        lines.append(videoMediaPath)
+        lines.append(playlistPath(videoMediaPath, startSeconds: startSeconds))
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func playlistPath(_ path: String, startSeconds: Double) -> String {
+        guard startSeconds.isFinite, startSeconds > 0.05 else { return path }
+        return "\(path)?start=\(String(format: "%.3f", startSeconds))"
     }
 
     private static func measuredBandwidths(videoProbe: ISOBMFF.Probe, audioProbe: ISOBMFF.Probe?) -> (peak: Int, average: Int)? {
@@ -161,7 +168,8 @@ enum HLSPlaylistBuilder {
         var contentType: String { self == .video ? "video/mp4" : "audio/mp4" }
     }
 
-    static func makeMedia(probe: ISOBMFF.Probe, track: Track, plan: MediaPlan) -> String {
+    static func makeMedia(probe: ISOBMFF.Probe, track: Track, plan: MediaPlan,
+                          startSeconds: Double = 0) -> String {
         let initURL = "\(track.rawValue)/init.mp4"
         var lines: [String] = [
             "#EXTM3U",
@@ -172,6 +180,9 @@ enum HLSPlaylistBuilder {
             "#EXT-X-MEDIA-SEQUENCE:0",
             #"#EXT-X-MAP:URI="\#(initURL)""#,
         ]
+        if startSeconds.isFinite, startSeconds > 0.05 {
+            lines.insert("#EXT-X-START:TIME-OFFSET=\(String(format: "%.3f", startSeconds)),PRECISE=YES", at: 3)
+        }
         for (index, entry) in plan.entries.enumerated() {
             let dur = String(format: "%.6f", Double(entry.durationTicks) / Double(probe.index.timescale))
             lines.append("#EXTINF:\(dur),")

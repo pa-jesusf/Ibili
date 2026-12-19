@@ -34,6 +34,7 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
     private var castSource: CastPictureInPictureSource?
     var castTitle: () -> String = { "" }
     var onCastPlayback: ((Bool) -> Void)?
+    var onCastSeek: ((CMTime) -> Void)?
     var onFloatingFallback: (() -> Void)?
     private var possibleObservation: NSKeyValueObservation?
     private var state = PlayerPictureInPictureState()
@@ -164,11 +165,18 @@ final class PlayerPictureInPictureCoordinator: NSObject, ObservableObject, @prec
             releaseNativeSource()
             guard source.window != nil, onCastPlayback != nil,
                   AVPictureInPictureController.isPictureInPictureSupported() else { return }
-            let cast = CastPictureInPictureSource { [weak self, weak player] playing in
-                guard let self, let player, self.observedPlayer === player,
-                      self.isActive, !self.state.isStopping else { return }
-                self.onCastPlayback?(playing)
-            }
+            let cast = CastPictureInPictureSource(
+                setPlaying: { [weak self, weak player] playing in
+                    guard let self, let player, self.observedPlayer === player,
+                          self.isActive, !self.state.isStopping else { return }
+                    self.onCastPlayback?(playing)
+                },
+                skipByInterval: { [weak self, weak player] interval in
+                    guard let self, let player, self.observedPlayer === player,
+                          self.isActive, !self.state.isStopping else { return }
+                    self.onCastSeek?(interval)
+                }
+            )
             guard let pip = cast.install(in: source, player: player, title: castTitle()) else { return }
             castSource = cast
             controller = pip

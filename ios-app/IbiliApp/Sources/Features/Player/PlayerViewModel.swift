@@ -168,6 +168,10 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         pictureInPicture.onCastPlayback = { [weak self] playing in
             self?.handleRemotePlaybackIntent(playing ? .play : .pause)
         }
+        pictureInPicture.onCastSeek = { [weak self] interval in
+            guard let self, let current = self.player?.currentTime().seconds, current.isFinite else { return }
+            _ = self.handleRemoteSeek(to: max(0, current + interval.seconds))
+        }
         networkPathSubscription = NotificationCenter.default.publisher(
             for: MediaNetwork.pathDidChangeNotification
         )
@@ -816,6 +820,9 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         guard canChangeSystemTimeline, let player, let item = player.currentItem,
               let playbackDuration, seconds.isFinite, seconds >= 0, seconds <= playbackDuration else { return false }
         sponsorBlock.userWillSeek(to: seconds)
+        if pictureInPicture.isCasting, reanchorCastPlayback(to: seconds, player: player, item: item) {
+            return true
+        }
         // Leave playback intent untouched, including a paused seek away from EOF.
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player, weak item] finished in
@@ -826,6 +833,37 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                 self.refreshSystemMediaSession()
             }
         }
+        return true
+    }
+
+    /// Some AirPlay receivers accept the play command but ignore a later
+    /// AVPlayer seek. Replacing the proxy item with an HLS `EXT-X-START`
+    /// anchor makes the receiver tune in at the requested position using the
+    /// standard VOD playlist mechanism. Apple receivers still use the same
+    /// AVPlayer route and receive the identical item replacement.
+    private func reanchorCastPlayback(to seconds: TimeInterval, player: AVPlayer, item: AVPlayerItem) -> Bool {
+        guard let asset = item.asset as? AVURLAsset else { return false }
+        var components = URLComponents(url: asset.url, resolvingAgainstBaseURL: false)
+        guard components?.path.hasSuffix("/master.m3u8") == true else { return false }
+        var queryItems = (components?.queryItems ?? []).filter { $0.name != "start" }
+        queryItems.append(URLQueryItem(name: "start", value: String(format: "%.3f", seconds)))
+        components?.queryItems = queryItems
+        guard let url = components?.url else { return false }
+
+        let replacement = AVPlayerItem(url: url)
+        replacement.audioTimePitchAlgorithm = item.audioTimePitchAlgorithm
+        replacement.preferredForwardBufferDuration = item.preferredForwardBufferDuration
+        if let loaded = lastLoadedItem { applyPresentationMetadata(to: replacement, for: loaded) }
+        itemStatusObservation = nil
+        pendingStartItem = replacement
+        isVideoReady = false
+        player.replaceCurrentItem(with: replacement)
+        observePlaybackCompletion(for: player)
+        observeItemStatus(replacement, generation: loadGeneration)
+        AppLog.debug("player", "投屏以 HLS 起播点重新定位", metadata: [
+            "seconds": String(format: "%.3f", seconds),
+            "receiverCompatible": "EXT-X-START",
+        ])
         return true
     }
 
@@ -929,8 +967,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
 
     private func requestNetworkPathRecovery(trigger: String) {
         let itemFailed = player?.currentItem?.status == .failed
-        guard (isVideoReady || itemFailed), behaviorState.intent == .play, !isCurrentSourceOffline,
-              !pictureInPicture.isCasting else { return }
+        guard (isVideoReady || itemFailed), behaviorState.intent == .play, !isCurrentSourceOffline else { return }
         if foregroundRecoveryTask != nil {
             networkRecoveryPending = true
             return

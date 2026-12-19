@@ -77,11 +77,25 @@ private struct FloatingPlayerCard: View {
                     }
                     .accessibilityLabel("关闭小窗并暂停")
                     Spacer()
+                    if coordinator.isCasting {
+                        Button { skip(by: -10) } label: {
+                            Image(systemName: "gobackward.10").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("后退 10 秒")
+                        Spacer()
+                    }
                     Button { model.handleRemotePlaybackIntent(playing ? .pause : .play) } label: {
                         Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
                     }
                     .accessibilityLabel(playing ? "暂停" : "播放")
                     Spacer()
+                    if coordinator.isCasting {
+                        Button { skip(by: 10) } label: {
+                            Image(systemName: "goforward.10").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("前进 10 秒")
+                        Spacer()
+                    }
                     Button { coordinator.restoreAndStop() } label: {
                         Image(systemName: "pip.exit").frame(width: 44, height: 44)
                     }
@@ -94,6 +108,12 @@ private struct FloatingPlayerCard: View {
         .foregroundStyle(.white)
         .buttonStyle(.plain)
         .contentShape(Rectangle())
+    }
+
+    private func skip(by seconds: TimeInterval) {
+        let current = player.currentTime().seconds
+        guard current.isFinite else { return }
+        _ = model.handleRemoteSeek(to: max(0, current + seconds))
     }
 }
 

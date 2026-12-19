@@ -167,4 +167,23 @@ final class HLSPlaylistBuilderTests: XCTestCase {
         let segments = media.split(separator: "\n").filter { $0.hasPrefix("video/") }
         XCTAssertEqual(segments, ["video/0.m4s", "video/1.m4s"])
     }
+
+    func testStartOffsetIsPublishedForReceiverTuneIn() {
+        let master = HLSPlaylistBuilder.makeMaster(
+            videoBandwidthHint: nil,
+            videoProbe: videoProbe,
+            audioProbe: audioProbe,
+            videoMediaPath: "video.m3u8",
+            audioMediaPath: "audio.m3u8",
+            startSeconds: 42.125
+        )
+        XCTAssertTrue(master.contains("video.m3u8?start=42.125"))
+        XCTAssertTrue(master.contains("audio.m3u8?start=42.125"))
+        let media = HLSPlaylistBuilder.makeMedia(
+            probe: videoProbe, track: .video,
+            plan: HLSPlaylistBuilder.makeMediaPlan(probe: videoProbe),
+            startSeconds: 42.125
+        )
+        XCTAssertTrue(media.contains("#EXT-X-START:TIME-OFFSET=42.125,PRECISE=YES"))
+    }
 }

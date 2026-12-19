@@ -127,10 +127,9 @@ final class LocalHLSProxy: @unchecked Sendable {
 
     private final class RuntimeSource: @unchecked Sendable {
         let source: Source
-        let masterPlaylist: String
         let danmaku: CastDanmakuPlaylist?
-        let videoPlaylist: String
-        let audioPlaylist: String?
+        let videoPlan: HLSPlaylistBuilder.MediaPlan
+        let audioPlan: HLSPlaylistBuilder.MediaPlan?
         let sharedMediaTargetDuration: Int
         let videoOutputEntries: Int
         let audioOutputEntries: Int
@@ -168,11 +167,39 @@ final class LocalHLSProxy: @unchecked Sendable {
             self.source = source
             self.videoTotalBytes = source.videoTotalBytes
             self.audioTotalBytes = source.audioTotalBytes
-            self.sharedMediaTargetDuration = Self.sharedTargetDuration(
+            let targetDuration = Self.sharedTargetDuration(
                 videoProbe: source.videoProbe,
                 audioProbe: source.audioProbe
             )
-            self.masterPlaylist = HLSPlaylistBuilder.makeMaster(
+            self.sharedMediaTargetDuration = targetDuration
+            let videoPlan = HLSPlaylistBuilder.makeMediaPlan(
+                probe: source.videoProbe,
+                targetDurationOverride: targetDuration
+            )
+            self.videoPlan = videoPlan
+            let audioPlan = source.audioProbe.map {
+                HLSPlaylistBuilder.makeMediaPlan(probe: $0, targetDurationOverride: targetDuration)
+            }
+            self.audioPlan = audioPlan
+            self.danmaku = source.danmaku.map {
+                CastDanmakuPlaylist(plan: videoPlan, timescale: source.videoProbe.index.timescale, track: $0)
+            }
+            self.video = Track(urls: source.videoCandidates, bytes: source.videoTotalBytes,
+                head: source.videoHeadCache, validator: source.videoValidator, plan: videoPlan,
+                scale: source.videoProbe.index.timescale, source: source)
+            if let audioProbe = source.audioProbe, let audioPlan {
+                self.audio = Track(urls: source.audioCandidates, bytes: source.audioTotalBytes,
+                    head: source.audioHeadCache, validator: source.audioValidator, plan: audioPlan,
+                    scale: audioProbe.index.timescale, source: source)
+            } else {
+                self.audio = nil
+            }
+            self.videoOutputEntries = videoPlan.entries.count
+            self.audioOutputEntries = audioPlan?.entries.count ?? 0
+        }
+
+        func masterPlaylist(startSeconds: Double? = nil) -> String {
+            HLSPlaylistBuilder.makeMaster(
                 videoBandwidthHint: source.videoBandwidthHint,
                 videoProbe: source.videoProbe,
                 audioProbe: source.audioProbe,
@@ -183,40 +210,20 @@ final class LocalHLSProxy: @unchecked Sendable {
                 videoResolutionHint: source.videoResolutionHint,
                 videoRangeHint: source.videoRangeHint,
                 frameRateHint: source.videoFrameRateHint,
-                includeDanmaku: source.danmaku != nil
+                includeDanmaku: source.danmaku != nil,
+                startSeconds: startSeconds ?? source.startSeconds
             )
-            let videoPlan = HLSPlaylistBuilder.makeMediaPlan(
-                probe: source.videoProbe,
-                targetDurationOverride: sharedMediaTargetDuration
-            )
-            self.danmaku = source.danmaku.map {
-                CastDanmakuPlaylist(plan: videoPlan, timescale: source.videoProbe.index.timescale, track: $0)
-            }
-            self.video = Track(urls: source.videoCandidates, bytes: source.videoTotalBytes,
-                head: source.videoHeadCache, validator: source.videoValidator, plan: videoPlan,
-                scale: source.videoProbe.index.timescale, source: source)
-            self.videoPlaylist = HLSPlaylistBuilder.makeMedia(
-                probe: source.videoProbe,
-                track: .video, plan: videoPlan
-            )
-            self.videoOutputEntries = videoPlan.entries.count
-            if let audioProbe = source.audioProbe {
-                let audioPlan = HLSPlaylistBuilder.makeMediaPlan(
-                    probe: audioProbe,
-                    targetDurationOverride: sharedMediaTargetDuration
-                )
-                self.audio = Track(urls: source.audioCandidates, bytes: source.audioTotalBytes,
-                    head: source.audioHeadCache, validator: source.audioValidator, plan: audioPlan,
-                    scale: audioProbe.index.timescale, source: source)
-                self.audioPlaylist = HLSPlaylistBuilder.makeMedia(
-                    probe: audioProbe,
-                    track: .audio, plan: audioPlan
-                )
-                self.audioOutputEntries = audioPlan.entries.count
-            } else {
-                self.audio = nil
-                self.audioPlaylist = nil
-                self.audioOutputEntries = 0
+        }
+
+        func mediaPlaylist(track: HLSPlaylistBuilder.Track, startSeconds: Double? = nil) -> String? {
+            switch track {
+            case .video:
+                return HLSPlaylistBuilder.makeMedia(probe: source.videoProbe, track: .video,
+                    plan: videoPlan, startSeconds: startSeconds ?? source.startSeconds)
+            case .audio:
+                guard let probe = source.audioProbe, let audioPlan else { return nil }
+                return HLSPlaylistBuilder.makeMedia(probe: probe, track: .audio,
+                    plan: audioPlan, startSeconds: startSeconds ?? source.startSeconds)
             }
         }
 
@@ -253,10 +260,9 @@ final class LocalHLSProxy: @unchecked Sendable {
 
     // MARK: - Public API
 
-    /// Register a source and receive the `master.m3u8` URL. Remote streams
-    /// publish a device address when one is available so AirPlay receivers can
-    /// fetch the same proxy playlist. Loopback is reserved for local-only
-    /// playback, where no external receiver could resolve the proxy anyway.
+    /// Register a source and receive the `master.m3u8` URL. Every source,
+    /// including offline files, publishes a device address when one is
+    /// available so AirPlay receivers can fetch the same proxy playlist.
     /// Idempotent: re-registering the same `token` overwrites the prior entry.
     func register(token: String, source: Source) async throws -> URL {
         let readyPort = try await listenerController.port { [weak self] connection in
@@ -319,9 +325,9 @@ final class LocalHLSProxy: @unchecked Sendable {
         let source = runtime.source
         do {
             let dir = try makeDiagnosticsDirectory(token: token)
-            try write(runtime.masterPlaylist, to: dir.appendingPathComponent("master.m3u8"))
-            try write(runtime.videoPlaylist, to: dir.appendingPathComponent("video.m3u8"))
-            if let audioPlaylist = runtime.audioPlaylist {
+            try write(runtime.masterPlaylist(), to: dir.appendingPathComponent("master.m3u8"))
+            try write(runtime.mediaPlaylist(track: .video) ?? "", to: dir.appendingPathComponent("video.m3u8"))
+            if let audioPlaylist = runtime.mediaPlaylist(track: .audio) {
                 try write(audioPlaylist, to: dir.appendingPathComponent("audio.m3u8"))
             }
 
@@ -560,13 +566,7 @@ final class LocalHLSProxy: @unchecked Sendable {
 
     @discardableResult
 
-    private static func playbackHost(for source: Source) -> PlaybackHost {
-        if source.videoCandidates.allSatisfy(\.isFileURL),
-           source.audioCandidates.allSatisfy(\.isFileURL) {
-            return PlaybackHost(address: "127.0.0.1",
-                                mode: "localFileLoopback",
-                                externalReachable: false)
-        }
+    private static func playbackHost(for _: Source) -> PlaybackHost {
         let candidates = playbackHostCandidates()
         guard let selected = candidates.first else {
             AppLog.warning("player", "HLS 代理未找到可发布的本机地址，仅支持本机播放", metadata: [
@@ -784,12 +784,13 @@ final class LocalHLSProxy: @unchecked Sendable {
             return
         }
         if parts.count == 3 {
+            let startSeconds = request.startSeconds
             let body: String?
             switch parts[2] {
             case "danmaku.m3u8": body = source.danmaku?.manifest
-            case "master.m3u8": body = source.masterPlaylist
-            case "video.m3u8": body = source.videoPlaylist
-            case "audio.m3u8": body = source.audioPlaylist
+            case "master.m3u8": body = source.masterPlaylist(startSeconds: startSeconds)
+            case "video.m3u8": body = source.mediaPlaylist(track: .video, startSeconds: startSeconds)
+            case "audio.m3u8": body = source.mediaPlaylist(track: .audio, startSeconds: startSeconds)
             default: body = nil
             }
             guard let body else {
@@ -967,6 +968,7 @@ private struct HTTPRequestHead {
     let method: String
     let path: String
     let rangeHeader: String?
+    let startSeconds: Double?
 
     /// A Range retry is relative to this fragment, including suffix reads.
     func segmentSlice(in resource: ClosedRange<UInt64>) -> (absolute: ClosedRange<UInt64>, contentRange: String?)? {
@@ -1010,7 +1012,9 @@ private struct HTTPRequestHead {
                 rangeHeader = value
             }
         }
-        return HTTPRequestHead(method: method, path: path, rangeHeader: rangeHeader)
+        let startSeconds = components?.queryItems?.first(where: { $0.name == "start" })
+            .flatMap { $0.value }.flatMap(Double.init)
+        return HTTPRequestHead(method: method, path: path, rangeHeader: rangeHeader, startSeconds: startSeconds)
     }
 }
 

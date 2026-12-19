@@ -7,21 +7,30 @@ final class CastPictureInPictureSource: NSObject, @preconcurrency AVPictureInPic
     let layer = AVSampleBufferDisplayLayer()
     private var observation: NSKeyValueObservation?
     private weak var controller: AVPictureInPictureController?
+    private weak var player: AVPlayer?
     private var paused = true
     private let setPlaying: (Bool) -> Void
+    private let skipByInterval: (CMTime) -> Void
 
-    init(setPlaying: @escaping (Bool) -> Void) {
+    init(setPlaying: @escaping (Bool) -> Void,
+         skipByInterval: @escaping (CMTime) -> Void) {
         self.setPlaying = setPlaying
+        self.skipByInterval = skipByInterval
     }
 
     func install(in view: UIView, player: AVPlayer, title: String) -> AVPictureInPictureController? {
         guard let sample = Self.statusFrame(title: title) else { return nil }
+        self.player = player
+        paused = player.timeControlStatus != .playing && player.rate == 0
         layer.frame = view.bounds
         view.layer.addSublayer(layer)
         let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: self)
         let controller = AVPictureInPictureController(contentSource: source)
         self.controller = controller
-        controller.requiresLinearPlayback = true
+        // This is a VOD status layer. Marking it linear makes AVKit expose a
+        // Live style PiP surface with only Stop and hides the ±10 second
+        // controls that the underlying AVPlayer can handle.
+        controller.requiresLinearPlayback = false
         layer.enqueue(sample)
         observation = player.observe(\.rate, options: [.initial, .new]) { [weak self] _, change in
             guard let rate = change.newValue else { return }
@@ -78,7 +87,11 @@ final class CastPictureInPictureSource: NSObject, @preconcurrency AVPictureInPic
     }
 
     func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
-        CMTimeRange(start: .zero, duration: .positiveInfinity)
+        guard let duration = player?.currentItem?.duration,
+              duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 else {
+            return CMTimeRange(start: .zero, duration: .positiveInfinity)
+        }
+        return CMTimeRange(start: .zero, duration: duration)
     }
 
     func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool { paused }
@@ -87,6 +100,7 @@ final class CastPictureInPictureSource: NSObject, @preconcurrency AVPictureInPic
 
     func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval interval: CMTime,
                                     completion: @escaping () -> Void) {
+        skipByInterval(interval)
         completion()
     }
 }
