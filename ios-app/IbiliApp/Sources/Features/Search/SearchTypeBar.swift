@@ -16,6 +16,12 @@ struct SearchTypeBar: ToolbarContent {
                 scrollingCategories
             }
             .frame(width: visibleWidth, height: 44)
+            // Keep the category strip as its own toolbar surface. The
+            // system may place neighbouring toolbar items in one glass group,
+            // so the surface is applied at the item boundary instead of to
+            // the whole toolbar content.
+            .modifier(SearchToolbarBackground())
+            .padding(.trailing, 4)
         }
         if vm.selectedType.hasFilters {
             ToolbarItem(placement: .topBarTrailing) { filterButton }
@@ -78,8 +84,22 @@ struct SearchTypeBar: ToolbarContent {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .modifier(SearchToolbarBackground())
+        .padding(.leading, 4)
         .accessibilityHint("约 \(BiliFormat.compactCount(vm.totalResults)) 个结果")
         .accessibilityLabel("筛选与排序")
         .accessibilityValue(active ? "已筛选" : "未筛选")
+    }
+}
+
+private struct SearchToolbarBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(IbiliTheme.hairline, lineWidth: 0.5))
+        }
     }
 }
