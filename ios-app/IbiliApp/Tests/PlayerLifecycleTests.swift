@@ -246,6 +246,24 @@ final class PlayerLifecycleTests: XCTestCase {
         XCTAssertEqual(player.rate, 0)
     }
 
+    func testPlaybackCompletionPauseEnablesDetailCollapseWithoutNativePauseCallback() async throws {
+        let model = PlayerViewModel()
+        defer { model.teardown() }
+        model.installPreparedPlayback(EnginePreparation(
+            item: LifecycleDurationItem(asset: AVMutableComposition()),
+            logSummary: [:],
+            totalElapsedMs: 0,
+            release: {},
+            exportDiagnostics: { _ in nil }
+        ))
+        await Task.yield()
+        XCTAssertTrue(model.isVideoReady)
+
+        model.pauseForPlaybackCompletion()
+
+        XCTAssertTrue(model.isPausedForDetailCollapse)
+    }
+
     func testNewSourceDoesNotReadAirPlayStateDuringInspection() {
         let pip = PlayerPictureInPictureCoordinator()
         let player = LifecyclePlayer()

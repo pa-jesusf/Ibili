@@ -918,7 +918,15 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         guard !isClosing else { return }
         guard !isPlaybackCompleted else { return }
         settlingCompletion = true
-        defer { settlingCompletion = false }
+        defer {
+            settlingCompletion = false
+            // Completion is a definitive pause. The native pause callback is
+            // intentionally ignored while `settlingCompletion` is true, so it
+            // cannot arm the normal debounced pause observer. Mark the state
+            // explicitly after the settling window to keep the detail scroll
+            // collapse behavior consistent with a manual pause.
+            markPausedForDetailCollapseAfterCompletion()
+        }
         isPlaybackCompleted = true
         MediaNetwork.shared.waiting(sessionID, false)
         waitStart = nil
@@ -927,6 +935,14 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         player?.pause()
         handle(.playbackIntentChanged(.pause))
         refreshSystemMediaSession()
+    }
+
+    private func markPausedForDetailCollapseAfterCompletion() {
+        pausedForDetailCollapseConfirmationWork?.cancel()
+        pausedForDetailCollapseConfirmationWork = nil
+        if !isPausedForDetailCollapse {
+            isPausedForDetailCollapse = true
+        }
     }
 
     func restartCurrentItem() {
