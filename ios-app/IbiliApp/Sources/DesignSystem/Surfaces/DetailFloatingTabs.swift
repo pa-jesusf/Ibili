@@ -20,6 +20,7 @@ struct DetailFloatingTabs<Tab: Hashable & Identifiable>: View {
     var maxWidth: CGFloat? = nil
     var onReselectCurrentTab: () -> Void = {}
     @State private var hasAppeared = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
         content
@@ -47,6 +48,12 @@ struct DetailFloatingTabs<Tab: Hashable & Identifiable>: View {
                 selection: $selection,
                 onReselectCurrentTab: onReselectCurrentTab
             )
+            // UITabBar can retain the compact-height item layout it received
+            // when the player page first appeared in landscape. Recreate only
+            // the UIKit bar when the size class changes so its metrics match
+            // portrait while keeping the SwiftUI selection and detail scroll
+            // state intact.
+            .id(verticalSizeClass == .compact)
             .frame(maxWidth: maxWidth ?? .infinity)
             .frame(
                 height: DetailFloatingTabsMetrics.systemTabBarHeight
