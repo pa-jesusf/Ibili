@@ -1282,9 +1282,11 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private func prepareMedia(_ info: PlayUrlDTO, start: Double?, nextCID: Int64? = nil) async throws -> EnginePreparation {
         let position = start ?? PlayerResumePolicy.targetSeconds(milliseconds: pendingResumeMs ?? 0,
             duration: Double(info.durationMs) / 1000, isExplicit: pendingResumeIsLocal || lastLoadedItem?.resumePositionMs != nil)
+        let meter = transferMeter
         return try await engine.makeItem(for: info, startSeconds: position.isFinite ? max(0, position) : 0,
                                          automatic: cdnSelection == MediaCDNService.auto.rawValue,
-                                         danmaku: makeCastDanmaku(cid: nextCID ?? cid), onReceive: transferMeter.record)
+                                         danmaku: makeCastDanmaku(cid: nextCID ?? cid),
+                                         onReceive: { count in meter.record(count) })
     }
 
     private var shouldOwnExternalPlayback: Bool {

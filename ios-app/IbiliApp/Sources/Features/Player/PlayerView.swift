@@ -476,22 +476,26 @@ struct PlayerView: View {
                     endTemporarySpeedBoost: { vm.endTemporarySpeedBoost() },
                     shouldResumePlaybackAfterNativeFullscreenExit: { vm.shouldResumePlaybackAfterNativeFullscreenExit },
                     onFirstFrame: { vm.firstFrameReady($0) },
-                    onCreated: { vc in playerVCRef.vc = vc },
+                    onCreated: { vc in
+                        playerVCRef.vc = vc
+                        vm.frameDisplayState.attach(vc)
+                    },
                     onPresentationEvent: handlePresentationEvent,
                     onSeekToTime: { seekTo(seconds: $0) },
                     sponsorBlock: vm.sponsorBlock,
                     interactiveVideo: vm.interactiveVideo
                 )
-                // Cover the native chrome until the first frame is
-                // ready, otherwise users see a misleading pause icon
-                // hovering over a black surface during buffering.
-                if !vm.isVideoReady {
-                    Color.black.opacity(0.85)
-                    ProgressView().tint(.white)
-                }
-            } else if vm.isLoading || vm.isPreparingInitialItem {
-                ProgressView().tint(.white)
             }
+            PlayerLoadingOverlay(
+                isCasting: vm.pictureInPicture.isCasting,
+                hasError: vm.errorText != nil,
+                cover: offlineOnly ? vm.localDirectory?.appendingPathComponent("cover.image").absoluteString ?? "" : item.cover,
+                isLoading: vm.isLoading,
+                isItemReady: vm.isVideoReady,
+                isPreparingItem: vm.isPreparingInitialItem,
+                presentation: vm.loadingPresentation,
+                displayState: vm.frameDisplayState
+            )
             if let err = vm.errorText {
                 Color.black.opacity(0.9)
                 VStack(spacing: 12) {
