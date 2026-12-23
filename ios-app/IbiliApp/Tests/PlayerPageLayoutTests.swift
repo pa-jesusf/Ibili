@@ -92,38 +92,6 @@ final class PlayerPageLayoutTests: XCTestCase {
             accuracy: 0.001
         )
     }
-
-    func testPortraitDetailWidthUsesLivePlayerWidthAfterLandscapeSafeAreaMeasurement() {
-        let metrics = PlayerPageLayoutMetrics(
-            viewportSize: CGSize(width: 390, height: 844),
-            interfaceIdiom: .phone
-        )
-
-        XCTAssertEqual(
-            metrics.detailContentWidth(
-                playerWidth: 390,
-                safeViewportWidth: 724,
-                leadingInset: 59
-            ),
-            390
-        )
-    }
-
-    func testLandscapeDetailWidthStaysInsidePlayerAfterSafeAreaPadding() {
-        let metrics = PlayerPageLayoutMetrics(
-            viewportSize: CGSize(width: 844, height: 390),
-            interfaceIdiom: .phone
-        )
-
-        XCTAssertEqual(
-            metrics.detailContentWidth(
-                playerWidth: 844,
-                safeViewportWidth: 900,
-                leadingInset: 59
-            ),
-            785
-        )
-    }
 }
 
 final class PlayerCollapseScrollTrackerTests: XCTestCase {

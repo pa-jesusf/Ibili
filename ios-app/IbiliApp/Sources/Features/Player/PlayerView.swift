@@ -515,7 +515,7 @@ struct PlayerView: View {
         }
     }
 
-    private func detailContent(viewportSize: CGSize) -> some View {
+    private var detailContent: some View {
         Group {
             if shouldMountDetailContent && (!offlineOnly || vm.localDirectory != nil) {
                 VideoDetailContent(item: item,
@@ -534,8 +534,7 @@ struct PlayerView: View {
                                    nextPartCandidate = candidate
                                },
                                onInteractiveVideoDetected: { vm.requireInteractiveVideo() },
-                               onScrollOffsetChange: handleDetailScrollOffsetForPlayerCollapse,
-                               viewportSize: viewportSize)
+                               onScrollOffsetChange: handleDetailScrollOffsetForPlayerCollapse)
                     .id(offlineOnly ? vm.localDirectory?.path : nil)
                     .environment(\.playbackTextContext, playbackTextContext)
                     .transition(.opacity)
@@ -570,11 +569,6 @@ struct PlayerView: View {
             let detailViewportHeight = layoutMetrics.detailViewportHeight(
                 visiblePlayerHeight: visiblePlayerHeight
             )
-            let detailContentWidth = layoutMetrics.detailContentWidth(
-                playerWidth: playerWidth,
-                safeViewportWidth: detailWidth,
-                leadingInset: detailLeadingInset
-            )
 
             ScrollViewReader { pageScrollProxy in
                 ScrollView(.vertical) {
@@ -594,10 +588,9 @@ struct PlayerView: View {
                         .frame(width: playerWidth, height: visiblePlayerHeight, alignment: .top)
                         .clipped()
 
-                        detailContent(viewportSize: CGSize(width: detailContentWidth,
-                                                          height: detailViewportHeight))
+                        detailContent
                         .environment(\.rootBottomSafeAreaInset, bottomInset)
-                        .frame(width: detailContentWidth, height: detailViewportHeight, alignment: .top)
+                        .frame(width: detailWidth, height: detailViewportHeight, alignment: .top)
                         .padding(.leading, usesPhoneLandscapePresentation ? detailLeadingInset : 0)
                         .frame(width: playerWidth, alignment: .leading)
                     }

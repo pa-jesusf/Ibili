@@ -33,7 +33,6 @@ struct VideoDetailContent: View {
     private let onSeekToTime: ((Int64) -> Void)?
     private let onNextPartCandidateChange: ((PlayerNextPartCandidate?) -> Void)?
     private let onInteractiveVideoDetected: (() -> Void)?
-    private let preferredViewportSize: CGSize?
     @EnvironmentObject private var router: DeepLinkRouter
     @Environment(\.isInPlayerHostNavigation) private var isInPlayerHostNavigation
     @Environment(\.rootContentNavigation) private var rootNavigation
@@ -73,8 +72,7 @@ struct VideoDetailContent: View {
          onSeekToTime: ((Int64) -> Void)? = nil,
          onNextPartCandidateChange: ((PlayerNextPartCandidate?) -> Void)? = nil,
          onInteractiveVideoDetected: (() -> Void)? = nil,
-         onScrollOffsetChange: ((CGFloat) -> Void)? = nil,
-         viewportSize: CGSize? = nil) {
+         onScrollOffsetChange: ((CGFloat) -> Void)? = nil) {
         self.item = item
         self.offlineDirectory = offlineDirectory
         self.currentCid = currentCid
@@ -93,7 +91,6 @@ struct VideoDetailContent: View {
         self.onNextPartCandidateChange = onNextPartCandidateChange
         self.onInteractiveVideoDetected = onInteractiveVideoDetected
         self.onScrollOffsetChange = onScrollOffsetChange
-        self.preferredViewportSize = viewportSize
     }
 
     enum Tab: String, CaseIterable, Identifiable, Hashable {
@@ -120,7 +117,6 @@ struct VideoDetailContent: View {
 
     var body: some View {
         GeometryReader { viewportProxy in
-            let viewportSize = preferredViewportSize ?? viewportProxy.size
             let bottomContentInset = max(
                 24,
                 floatingControlsHeight + 12
@@ -129,8 +125,8 @@ struct VideoDetailContent: View {
                 scrollContent(bottomContentInset: bottomContentInset)
                     .background(IbiliTheme.background)
                     .ignoresSafeArea(.container, edges: .bottom)
-                    .environment(\.commentViewportHeight, max(1, viewportSize.height))
-                    .environment(\.commentContentWidth, max(1, viewportSize.width - 32))
+                    .environment(\.commentViewportHeight, max(1, viewportProxy.size.height))
+                    .environment(\.commentContentWidth, max(1, viewportProxy.size.width - 32))
                     .overlay(alignment: .bottom) {
                         PlayerDetailFloatingControlCluster(
                             tabs: visibleTabs,

@@ -46,22 +46,6 @@ struct PlayerPageLayoutMetrics: Equatable {
             ? max(1, viewportSize.height)
             : max(1, viewportSize.height - visiblePlayerHeight)
     }
-
-    /// Resolves the detail width from the live player viewport. This avoids
-    /// carrying a landscape safe-area width into the portrait layout during
-    /// an orientation transition.
-    func detailContentWidth(
-        playerWidth: CGFloat,
-        safeViewportWidth: CGFloat,
-        leadingInset: CGFloat
-    ) -> CGFloat {
-        let availableWidth = max(1, playerWidth - max(0, leadingInset))
-        guard usesLandscapePageScroll else { return max(1, playerWidth) }
-        guard safeViewportWidth.isFinite, safeViewportWidth > 0 else {
-            return availableWidth
-        }
-        return min(safeViewportWidth, availableWidth)
-    }
 }
 
 enum PlayerCollapseScrollAction: Equatable {
