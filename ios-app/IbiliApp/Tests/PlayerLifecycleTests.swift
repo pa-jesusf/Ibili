@@ -641,6 +641,7 @@ private final class LifecyclePlayer: AVPlayer {
         set { setPlaybackRate(newValue) }
     }
     override var timeControlStatus: AVPlayer.TimeControlStatus { storedStatus }
+    override func play() { setPlaybackRate(defaultRate) }
     override func playImmediately(atRate rate: Float) { setPlaybackRate(rate) }
     private(set) var pauseCount = 0
     override func pause() {

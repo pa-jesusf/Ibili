@@ -89,7 +89,7 @@ final class PlayerSessionBehaviorTests: XCTestCase {
         XCTAssertEqual(state.desiredPlaybackCommand(rate: 1.0), .play(rate: 1.0))
     }
 
-    func testLongSuspensionRebuildsPausedRemoteSource() {
+    func testLongSuspensionKeepsHealthyPausedRemoteSource() {
         var state = PlayerSessionBehaviorState()
         state.apply(.interfaceActivated)
         state.apply(.playbackIntentChanged(.pause))
@@ -100,7 +100,7 @@ final class PlayerSessionBehaviorTests: XCTestCase {
                 engineIsAlive: true,
                 sourceIsOffline: false
             ),
-            .rebuildSource
+            .none
         )
     }
 
@@ -310,7 +310,7 @@ final class PlayerSessionBehaviorTests: XCTestCase {
         XCTAssertEqual(state.desiredPlaybackCommand(rate: 1), .play(rate: 1))
     }
 
-    func testPausedBlackPresentationRebuildsWithoutForcingPlaybackEvenWithHealthyProxy() {
+    func testPausedBlackPresentationRequestsVerificationWithoutForcingPlayback() {
         for offline in [false, true] {
             var state = PlayerSessionBehaviorState()
             state.apply(.interfaceActivated)
@@ -318,11 +318,11 @@ final class PlayerSessionBehaviorTests: XCTestCase {
             XCTAssertEqual(state.systemTransitionRecoveryAction(
                 inactiveDuration: 5, engineIsAlive: true, sourceIsOffline: offline,
                 presentationNeedsRecovery: true
-            ), .rebuildSource)
+            ), .verifyPlaybackProgress)
             XCTAssertEqual(state.desiredPlaybackCommand(rate: 1), .pause)
             XCTAssertEqual(state.systemTransitionRecoveryAction(
                 inactiveDuration: 31, engineIsAlive: true, sourceIsOffline: offline
-            ), .rebuildSource)
+            ), .none)
         }
     }
 

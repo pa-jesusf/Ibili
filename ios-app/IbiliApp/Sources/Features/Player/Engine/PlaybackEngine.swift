@@ -23,7 +23,7 @@ struct EnginePreparation {
 @MainActor
 protocol PlaybackEngine: AnyObject {
     func makeItem(for source: PlayUrlDTO, startSeconds: Double, automatic: Bool,
-                  danmaku: CastDanmakuTrack?) async throws -> EnginePreparation
+                  danmaku: CastDanmakuTrack?, onReceive: @escaping @Sendable (Int) -> Void) async throws -> EnginePreparation
     /// Released when the player view disappears (or quality is being
     /// switched to a fresh source). Implementations must idempotently
     /// release any proxy tokens, sockets, or disk cache they hold.

@@ -40,6 +40,7 @@ final class LocalHLSProxy: @unchecked Sendable {
         let videoFrameRateHint: String?
         let videoRangeHint: String?
         var danmaku: CastDanmakuTrack? = nil
+        var onReceive: (@Sendable (Int) -> Void)? = nil
 
         var videoResolutionHint: (Int, Int)? {
             guard let videoWidthHint, let videoHeightHint else { return nil }
@@ -79,6 +80,7 @@ final class LocalHLSProxy: @unchecked Sendable {
         let urls: [URL]
         let resource: MediaResource
         let automatic: Bool
+        let onReceive: (@Sendable (Int) -> Void)?
         let initial: Range<Int64>?
         let mediaStart: Int64
         let entries: [ISOBMFF.SegmentIndexEntry]
@@ -88,6 +90,7 @@ final class LocalHLSProxy: @unchecked Sendable {
              plan: HLSPlaylistBuilder.MediaPlan, scale: UInt32, source: Source) {
             self.urls = urls
             self.automatic = source.automatic
+            self.onReceive = source.onReceive
             resource = MediaResource(url: urls[0], size: bytes ?? 0, validator: validator, head: head ?? Data())
             entries = plan.entries
             mediaStart = Int64(plan.entries.first?.offset ?? 0)
@@ -121,7 +124,8 @@ final class LocalHLSProxy: @unchecked Sendable {
                 return try await ProxyURLLoader.shared.fetch(url: urls[0],
                     range: UInt64(range.lowerBound)...UInt64(range.upperBound - 1)).data
             }
-            return try await ProxyURLLoader.shared.read(resource, urls: urls, range: range, retain: true, automatic: automatic)
+            return try await ProxyURLLoader.shared.read(resource, urls: urls, range: range, retain: true,
+                                                        automatic: automatic, onReceive: onReceive)
         }
     }
 
@@ -253,6 +257,10 @@ final class LocalHLSProxy: @unchecked Sendable {
     func isHealthy() async -> Bool { await listenerController.isHealthy() }
 
     var currentPort: UInt16 { state.withLock { $0.port } }
+
+    func canServePlayback(host: String, port: Int) -> Bool {
+        port == Int(currentPort) && (host == "127.0.0.1" || Self.playbackHostCandidates().contains { $0.address == host })
+    }
 
     // The listener survives background audio playback; health checks on resume
     // are asynchronous and serialized by HLSProxyListener.

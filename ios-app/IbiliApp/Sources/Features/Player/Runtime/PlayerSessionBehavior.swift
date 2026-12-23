@@ -57,7 +57,6 @@ enum PlayerSessionEvent: Equatable {
 
 struct PlayerSessionBehaviorState: Equatable {
     private static let playingRecoveryProbeDelay: TimeInterval = 2
-    private static let pausedSourceRebuildDelay: TimeInterval = 30
 
     private(set) var intent: PlayerIntent = .play
     private(set) var hasPlaybackFocus = false
@@ -182,21 +181,11 @@ struct PlayerSessionBehaviorState: Equatable {
     ) -> PlayerSystemTransitionRecoveryAction {
         guard isInterfacePresentingPlayer else { return .none }
         if !engineIsAlive || itemHasFailed { return .rebuildSource }
-        // AVPlayer normally resumes a streaming item itself. A path change
-        // gives it a short grace period, then the caller probes actual playhead
-        // movement before rebuilding the source.
-        if networkPathChanged, intent == .play { return .verifyPlaybackProgress }
-
-        // A reachable proxy does not prove that a suspended AVPlayerItem can
-        // still decode/display frames. This also applies to offline files:
-        // they use the same local HLS proxy and AVKit pipeline.
-        if intent == .pause, !pictureInPictureIsActive,
-           presentationNeedsRecovery || inactiveDuration >= Self.pausedSourceRebuildDelay {
-            return .rebuildSource
+        if presentationNeedsRecovery, !pictureInPictureIsActive {
+            return .verifyPlaybackProgress
         }
-        guard !sourceIsOffline else { return .none }
-
-        if intent == .play, inactiveDuration >= Self.playingRecoveryProbeDelay {
+        if intent == .play, !sourceIsOffline,
+           networkPathChanged || inactiveDuration >= Self.playingRecoveryProbeDelay {
             return .verifyPlaybackProgress
         }
         return .none

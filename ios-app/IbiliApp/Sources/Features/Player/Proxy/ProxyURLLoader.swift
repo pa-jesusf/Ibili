@@ -131,7 +131,8 @@ final class ProxyURLLoader: @unchecked Sendable {
 
     /// Start one request. Only a slow automatic selection warrants a second
     /// concurrent probe. After a failed pair try the remaining hosts in order.
-    func raceProbe(urls: [URL], range: ClosedRange<UInt64>, automatic: Bool = true) async throws -> ProbeRaceOutcome {
+    func raceProbe(urls: [URL], range: ClosedRange<UInt64>, automatic: Bool = true,
+                   onReceive: (@Sendable (Int) -> Void)? = nil) async throws -> ProbeRaceOutcome {
         let candidates = automatic ? MediaNetwork.shared.rank(urls) : urls
         let started = ProcessInfo.processInfo.systemUptime
         var attempts: [String] = []
@@ -147,7 +148,7 @@ final class ProxyURLLoader: @unchecked Sendable {
                         do {
                             if slot > 0 { try await Task.sleep(for: .milliseconds(180)) }
                             let start = ProcessInfo.processInfo.systemUptime
-                            let response = try await fetch(url: url, range: range)
+                            let response = try await fetch(url: url, range: range, onReceive: onReceive)
                             return (url, Int((ProcessInfo.processInfo.systemUptime - start) * 1000), .success(response))
                         } catch { return (url, 0, .failure(error)) }
                     }

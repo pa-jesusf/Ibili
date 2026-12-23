@@ -17,11 +17,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     @Published var isLoading = true
     @Published var errorText: String?
     @Published private(set) var player: AVPlayer?
-    /// `true` once the active `AVPlayerItem` has reached `.readyToPlay`.
-    /// The view shows a loading spinner until this flips, so users never
-    /// see AVKit's empty native chrome with a phantom pause icon while
-    /// the master playlist + init segment are still loading from the
-    /// local proxy.
+    /// Transport readiness. AVKit reports display readiness separately.
     @Published private(set) var isVideoReady = false
     @Published private(set) var playbackDuration: TimeInterval?
     @Published private(set) var isOverlayPresentationActive = false
@@ -39,6 +35,9 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     @Published private(set) var isInteractiveVideo = false
     @Published private(set) var interactiveMediaRevision = 0
     private let holdSpeedRate: Float = 2.0
+    private let transferMeter = PlayerTransferMeter()
+    let loadingPresentation = PlayerLoadingPresentation()
+    let frameDisplayState = PlayerFrameDisplayState()
     private var temporaryPlaybackRateOverride: Float?
     private var temporaryPlaybackRateRestore: Float?
     /// Resolved native player volume after combining the user's base
@@ -136,7 +135,12 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var waitStart: TimeInterval?
 
     func firstFrameReady(_ item: AVPlayerItem) {
-        guard let loadStart, player?.currentItem === item else { return }
+        guard player?.currentItem === item else { return }
+        frameDisplayState.didRenderFrame()
+        if player?.timeControlStatus != .waitingToPlayAtSpecifiedRate {
+            loadingPresentation.stop()
+        }
+        guard let loadStart else { return }
         self.loadStart = nil
         AppLog.info("player", "首帧可显示", metadata: [
             "firstFrameMs": String(Int((CACurrentMediaTime() - loadStart) * 1000)),
@@ -226,6 +230,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             dismissalFadeTask?.cancel()
             audioVolumeRampTask?.cancel()
             foregroundRecoveryTask?.cancel()
+            loadingPresentation.stop()
             networkPathSubscription = nil
             stalledPlaybackSubscription = nil
             stopHeartbeat()
@@ -374,6 +379,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         isLoading = true
         errorText = nil
         isVideoReady = false
+        beginLoadingPresentation()
         isPausedForDetailCollapse = false
         availableSubtitles = []
         viewPoints = []
@@ -396,6 +402,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             try await loadOnline(context)
         } catch {
             guard isCurrentLoad(generation, aid: item.aid, cid: item.cid) else { return }
+            loadingPresentation.stop()
             errorText = error.localizedDescription
             AppLog.error("player", "播放器加载失败", error: error, metadata: [
                 "aid": String(item.aid),
@@ -583,6 +590,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         // Force `load` past its idempotency check by clearing the
         // currently-loaded coordinates and tearing down the player.
         let priorAttempts = autoReloadAttempts
+        let playbackRate = temporaryPlaybackRateRestore ?? basePlaybackRate
         stopHeartbeat()
         clearPlaybackCompletionObserver()
         suppressNextObservedPlaybackIntent(.pause)
@@ -591,6 +599,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             player.pause()
             endTemporarySpeedBoost(on: player)
             clearPlaybackCompletionObserver()
+            frameDisplayState.prepareForReplacement()
             player.replaceCurrentItem(with: nil)
         }
         setPlayer(nil)
@@ -604,6 +613,9 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                cacheVariant: playbackCacheVariant,
                offlineOnly: offlineRoute)
         guard !isClosing else { return }
+        if lastLoadedItem?.aid == item.aid, lastLoadedItem?.cid == item.cid {
+            player?.setUserPlaybackRate(playbackRate)
+        }
         // `load(...)` zeroes the counter; preserve our caller's tally
         // so a chain of failed reloads cannot loop indefinitely.
         autoReloadAttempts = max(autoReloadAttempts, priorAttempts)
@@ -612,8 +624,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     /// Whether the engine still owns a live proxy stream. False after
     /// iOS suspends the app long enough to kill the listener.
     private func isEngineAlive() async -> Bool {
-        if let asset = activePreparation?.item.asset as? AVURLAsset, asset.url.isFileURL { return true }
-        return await HLSProxyEngine.shared.isAlive()
+        guard let item = player?.currentItem else { return false }
+        return await HLSProxyEngine.shared.isAlive(for: item)
     }
 
     func handle(_ event: PlayerSessionEvent) {
@@ -857,6 +869,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         itemStatusObservation = nil
         pendingStartItem = replacement
         isVideoReady = false
+        frameDisplayState.prepareForReplacement()
+        beginLoadingPresentation()
         player.replaceCurrentItem(with: replacement)
         observePlaybackCompletion(for: player)
         observeItemStatus(replacement, generation: loadGeneration)
@@ -1016,51 +1030,107 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         let engineAlive = await isEngineAlive()
         guard !Task.isCancelled, !isClosing, loadGeneration == generation,
               player === trackedPlayer, trackedPlayer.currentItem === trackedItem,
-              behaviorState.isInterfacePresentingPlayer else { return }
+              behaviorState.isInterfacePresentingPlayer,
+              !behaviorState.isSystemTransitionActive || behaviorState.pictureInPictureIsActive,
+              let trackedItem, !isPreparingInitialItem || trackedItem.status == .failed else { return }
 
+        let checkDisplay = behaviorState.canPresentFloatingPlayerUI && !pictureInPicture.isCasting
         let recoveryAction = behaviorState.systemTransitionRecoveryAction(
             inactiveDuration: inactiveDuration,
             engineIsAlive: engineAlive,
             sourceIsOffline: isCurrentSourceOffline,
-            itemHasFailed: trackedItem?.status == .failed,
-            presentationNeedsRecovery: presentationNeedsRecovery && !pictureInPicture.isCasting,
+            itemHasFailed: trackedItem.status == .failed,
+            presentationNeedsRecovery: checkDisplay && (presentationNeedsRecovery || frameDisplayState.needsFrame(for: trackedPlayer)),
             networkPathChanged: networkPathChanged
         )
         switch recoveryAction {
         case .none:
             return
         case .rebuildSource:
-            let reason = engineAlive ? "suspended-presentation" : "engine-dead"
+            let reason = engineAlive ? "item-failed" : "engine-dead"
             await rebuildPlaybackSourcePreservingPosition(trigger: "\(trigger)-\(reason)")
             return
         case .verifyPlaybackProgress:
             break
         }
 
-        let baselineSeconds = trackedPlayer.currentTime().seconds
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
-        guard !Task.isCancelled,
-              !isClosing,
-              player === trackedPlayer,
-              trackedPlayer.currentItem === trackedItem,
-              shouldHoldAudioSession else { return }
+        let revision = playbackIntentRevision
+        func isCurrent() -> Bool {
+            !Task.isCancelled && !isClosing && generation == loadGeneration
+                && playbackIntentRevision == revision && player === trackedPlayer
+                && trackedPlayer.currentItem === trackedItem && behaviorState.isInterfacePresentingPlayer
+                && (!behaviorState.isSystemTransitionActive || behaviorState.pictureInPictureIsActive)
+        }
+        let baseline = trackedPlayer.currentTime().seconds
+        // Let the existing item refill on its own. An available decode
+        // buffer is a stronger signal than audio-driven playhead movement.
+        let videoProbe = checkDisplay && networkPathChanged && !isCurrentSourceOffline
+            ? PlayerVideoFrameProbe(item: trackedItem) : nil
+        defer { videoProbe?.detach() }
+        let samples = networkPathChanged ? 5 : 3
+        for _ in 0..<samples {
+            do { try await Task.sleep(for: .milliseconds(650)) }
+            catch { return }
+            guard isCurrent() else { return }
+            videoProbe?.sample()
+            if behaviorState.intent == .pause {
+                if !frameDisplayState.needsFrame(for: trackedPlayer) { return }
+            } else if trackedPlayer.timeControlStatus == .playing,
+                      trackedPlayer.currentTime().seconds - baseline >= 0.2,
+                      (!checkDisplay || !frameDisplayState.needsFrame(for: trackedPlayer)),
+                      videoProbe == nil || (videoProbe?.advancingFrameCount ?? 0) >= 2 {
+                return
+            }
+        }
+        videoProbe?.detach()
+        guard isCurrent() else { return }
+        let playheadAdvanced = trackedPlayer.currentTime().seconds - baseline >= 0.2
+        let displayMissing = checkDisplay && frameDisplayState.needsFrame(for: trackedPlayer)
+        // Missing frames alone can occur when a format does not support a
+        // second video output. Never replace a healthy item on that alone.
+        let videoStalled = videoProbe?.hasStalledFrames == true
+        if trackedItem.status != .failed, playheadAdvanced, !displayMissing, !videoStalled { return }
 
-        let currentSeconds = trackedPlayer.currentTime().seconds
-        let madeProgress = baselineSeconds.isFinite
-            && currentSeconds.isFinite
-            && currentSeconds - baselineSeconds >= 0.2
-        guard !madeProgress else { return }
+        if displayMissing || videoStalled {
+            frameDisplayState.retainLastFrame(videoProbe?.lastPixelBuffer)
+            beginLoadingPresentation()
+            let position = trackedPlayer.currentTime()
+            if trackedItem.status == .readyToPlay, position.seconds.isFinite {
+                // Keep the item, buffered ranges, and play/pause intent while
+                // asking AVFoundation to refresh the decoder at this frame.
+                endTemporarySpeedBoost(on: trackedPlayer)
+                suppressNextObservedPlaybackIntent(.pause)
+                let finished = await seekForPresentationRecovery(player: trackedPlayer, to: position)
+                guard isCurrent() else { return }
+                if finished {
+                    applyPlaybackIntent(to: trackedPlayer)
+                    let refreshProbe = videoStalled && behaviorState.intent == .play ? PlayerVideoFrameProbe(item: trackedItem) : nil
+                    defer { refreshProbe?.detach() }
+                    for _ in 0..<3 {
+                        do { try await Task.sleep(for: .milliseconds(400)) }
+                        catch { return }
+                        guard isCurrent() else { return }
+                        refreshProbe?.sample()
+                        if !frameDisplayState.needsFrame(for: trackedPlayer),
+                           refreshProbe == nil || refreshProbe?.hasAdvancingFrames == true {
+                            firstFrameReady(trackedItem)
+                            updateLoadingPresentation(for: trackedPlayer)
+                            return
+                        }
+                    }
+                }
+            }
+        }
 
-        AppLog.warning("player", "前台恢复后播放无进度，刷新播放源", metadata: playbackDebugMetadata(for: trackedPlayer, extra: [
+        AppLog.warning("player", "现有播放项未恢复，刷新播放源", metadata: playbackDebugMetadata(for: trackedPlayer, extra: [
             "trigger": trigger,
-            "inactiveMs": String(Int(inactiveDuration * 1000)),
-            "itemStatus": String(trackedItem?.status.rawValue ?? -1),
-            "bufferEmpty": String(trackedItem?.isPlaybackBufferEmpty ?? false),
-            "likelyToKeepUp": String(trackedItem?.isPlaybackLikelyToKeepUp ?? false),
+            "playheadAdvanced": String(playheadAdvanced),
+            "displayMissing": String(displayMissing),
+            "videoFramesStalled": String(videoStalled),
         ]))
         await rebuildPlaybackSourcePreservingPosition(trigger: "\(trigger)-stalled")
         guard networkPathChanged else { return }
-        if isVideoReady { return }
+        if isVideoReady && player?.currentItem?.status != .failed { return }
         let mediaChanged = player !== trackedPlayer || trackedPlayer.currentItem !== trackedItem
         if mediaChanged, await waitForPlaybackReadiness(aid: expectedRecoveryAid, cid: expectedRecoveryCid,
                                                         timeout: .seconds(12)) {
@@ -1075,7 +1145,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                   lastLoadedItem?.aid == expectedRecoveryAid,
                   lastLoadedItem?.cid == expectedRecoveryCid,
                   await MediaNetwork.shared.waitUntilSatisfied(timeout: .seconds(2)) else { return }
-            if isVideoReady { return }
+            if isVideoReady && player?.currentItem?.status != .failed { return }
             AppLog.warning("player", "网络恢复后重试获取播放源", metadata: [
                 "trigger": trigger, "attempt": String(attempt)
             ])
@@ -1085,14 +1155,30 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         }
     }
 
+    private func seekForPresentationRecovery(player: AVPlayer, to time: CMTime) async -> Bool {
+        let (result, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+            continuation.yield(finished)
+            continuation.finish()
+        }
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(2)) }
+            catch { return }
+            continuation.finish()
+        }
+        defer { timeout.cancel() }
+        for await finished in result { return finished }
+        return false
+    }
+
     private func waitForPlaybackReadiness(aid expectedAid: Int64, cid expectedCid: Int64,
                                           timeout: Duration) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             guard !Task.isCancelled, !isClosing,
                   lastLoadedItem?.aid == expectedAid, lastLoadedItem?.cid == expectedCid else { return false }
-            if isVideoReady { return true }
             if player?.currentItem?.status == .failed { return false }
+            if isVideoReady { return true }
             do { try await Task.sleep(for: .milliseconds(200)) }
             catch { return false }
         }
@@ -1100,18 +1186,20 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     }
 
     private func rebuildPlaybackSourcePreservingPosition(trigger: String) async {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastAutomaticRecoveryAt >= 5 else { return }
-        lastAutomaticRecoveryAt = now
-        if !isCurrentSourceOffline {
-            let pathStatus = await MediaNetwork.shared.waitUntilSatisfied(timeout: .seconds(5))
-            guard pathStatus, !isClosing else { return }
-        }
         let generation = loadGeneration
         let expectedAid = aid
         let expectedCid = cid
         let trackedPlayer = player
         let trackedItem = trackedPlayer?.currentItem
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastAutomaticRecoveryAt >= 5 else { return }
+        if !isCurrentSourceOffline {
+            guard await MediaNetwork.shared.waitUntilSatisfied(timeout: .seconds(5)) else { return }
+        }
+        guard isCurrentLoad(generation, aid: expectedAid, cid: expectedCid),
+              player === trackedPlayer, trackedPlayer?.currentItem === trackedItem,
+              behaviorState.isInterfacePresentingPlayer else { return }
+        lastAutomaticRecoveryAt = ProcessInfo.processInfo.systemUptime
         let resumeAt = currentPlaybackTimeForRecovery()
         if await recoverPlaybackFromPageCacheIfPossible(trigger: trigger) {
             return
@@ -1196,7 +1284,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             duration: Double(info.durationMs) / 1000, isExplicit: pendingResumeIsLocal || lastLoadedItem?.resumePositionMs != nil)
         return try await engine.makeItem(for: info, startSeconds: position.isFinite ? max(0, position) : 0,
                                          automatic: cdnSelection == MediaCDNService.auto.rawValue,
-                                         danmaku: makeCastDanmaku(cid: nextCID ?? cid))
+                                         danmaku: makeCastDanmaku(cid: nextCID ?? cid), onReceive: transferMeter.record)
     }
 
     private var shouldOwnExternalPlayback: Bool {
@@ -1235,7 +1323,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     var canBeginTemporarySpeedBoost: Bool {
         guard !isClosing else { return false }
         guard let player else { return false }
-        return player.timeControlStatus == .playing || player.rate > 0
+        return player.timeControlStatus == .playing
     }
 
     @discardableResult
@@ -1259,6 +1347,11 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         if let restoreRate, let transport = targetPlayer ?? player {
             if isPlaybackCompleted || transport.timeControlStatus == .paused {
                 if transport.defaultRate != restoreRate { transport.defaultRate = restoreRate }
+            } else if transport.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                // The pending rate can be nonzero even when transport.rate
+                // reads zero. Reissue play through AVPlayer's buffering path.
+                transport.defaultRate = restoreRate
+                transport.play()
             } else {
                 transport.setUserPlaybackRate(restoreRate)
             }
@@ -1326,6 +1419,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         let resumeAt = replacingInitialItem ? currentPlaybackTimeForRecovery() : player.currentTime()
         let label = changingAudio ? "音质" : "清晰度"
         let log = ["aid": String(aid), "cid": String(cid), "qn": String(qn), "audioQn": String(audioQn)]
+        beginLoadingPresentation()
         AppLog.info("player", "开始切换\(label)", metadata: log)
 
         // Detach KVO and the item before releasing the proxy. Otherwise a 404
@@ -1337,6 +1431,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         player.pause()
         endTemporarySpeedBoost(on: player)
         clearPlaybackCompletionObserver()
+        frameDisplayState.prepareForReplacement()
         player.replaceCurrentItem(with: nil)
         activePreparation?.release()
         activePreparation = nil
@@ -1380,6 +1475,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             if replacingInitialItem { pendingStartItem = prep.item }
             observeItemStatus(prep.item, generation: generation)
             player.replaceCurrentItem(with: prep.item)
+            beginLoadingPresentation()
             observePlaybackCompletion(for: player)
             if !replacingInitialItem {
                 await player.seek(to: resumeAt, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -1410,6 +1506,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             }
         } catch {
             guard isCurrentLoad(generation, aid: aid, cid: cid) else { return }
+            loadingPresentation.stop()
             errorText = error.localizedDescription
             AppLog.error("player", "\(label)切换失败", error: error, metadata: log)
         }
@@ -1475,6 +1572,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         sponsorBindingTask?.cancel()
         sponsorBlock.detach()
         foregroundRecoveryTask?.cancel()
+        loadingPresentation.stop()
         loadGeneration &+= 1
         clearTransientPauseSuppression()
         clearPausedForDetailCollapse()
@@ -1524,6 +1622,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         // old AVPlayerItem before releasing the proxy/source behind
         // it, otherwise the still-bound item can observe a torn-down
         // backing stream during same-route media replacement.
+        frameDisplayState.prepareForReplacement()
         player.replaceCurrentItem(with: nil)
         activePreparation?.release()
         activePreparation = nil
@@ -1587,6 +1686,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
 
     private func setPlayer(_ newPlayer: AVPlayer?) {
         if newPlayer == nil {
+            if isClosing { frameDisplayState.clear() }
             pendingArtwork = nil
             pendingStartItem = nil
             pictureInPicture.reset()
@@ -1610,6 +1710,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         }
         if let newPlayer { pictureInPicture.observePlaybackRoute(of: newPlayer) }
         player = newPlayer
+        if newPlayer == nil { loadingPresentation.stop() }
+        else if isPreparingInitialItem { beginLoadingPresentation() }
         updatePausedForDetailCollapse(from: newPlayer)
         if let newPlayer {
             if behaviorState.interfaceIsActive,
@@ -1722,6 +1824,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         // Only explicit user commands can change intent before the first start.
         if isPreparingInitialItem { return }
         MediaNetwork.shared.waiting(sessionID, !isCurrentSourceOffline && status == .waitingToPlayAtSpecifiedRate)
+        if let observedPlayer { updateLoadingPresentation(for: observedPlayer) }
         if status == .waitingToPlayAtSpecifiedRate {
             if waitStart == nil { waitStart = CACurrentMediaTime() }
         } else if let start = waitStart {
@@ -1776,6 +1879,37 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             }
         }
         handle(.observedTimeControlStatus(status))
+        if status == .waitingToPlayAtSpecifiedRate, !isCurrentSourceOffline, !pictureInPicture.isCasting,
+           isTemporarySpeedBoostActive, let observedPlayer, let item = observedPlayer.currentItem {
+            // Rate writes can synchronously re-enter the time-control
+            // observer. Defer this one until the waiting event is applied.
+            Task { @MainActor [weak self, weak observedPlayer, weak item] in
+                guard let self, let observedPlayer, let item, !self.isClosing,
+                      self.player === observedPlayer, observedPlayer.currentItem === item else { return }
+                if observedPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                    self.endTemporarySpeedBoost(on: observedPlayer)
+                }
+                self.requestNetworkPathRecovery(trigger: "temporary-speed-buffering")
+            }
+        }
+    }
+
+    private func beginLoadingPresentation() {
+        let itemKey = player?.currentItem.map { String(ObjectIdentifier($0).hashValue) } ?? "none"
+        loadingPresentation.begin(
+            meter: transferMeter,
+            isOffline: isCurrentSourceOffline || offlineRoute,
+            sourceKey: "\(loadGeneration)-\(itemKey)"
+        )
+    }
+
+    private func updateLoadingPresentation(for player: AVPlayer) {
+        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate ||
+            (isVideoReady && !pictureInPicture.isCasting && !isPictureInPictureActive && frameDisplayState.needsFrame(for: player)) {
+            beginLoadingPresentation()
+        } else {
+            loadingPresentation.stop()
+        }
     }
 
     private func updatePausedForDetailCollapse(from observedPlayer: AVPlayer? = nil) {
@@ -1876,13 +2010,18 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         switch behaviorState.desiredPlaybackCommand(rate: desiredPlaybackRate) {
         case .play(let rate):
             guard !isPreparingInitialItem else { return }
-            guard targetPlayer.timeControlStatus == .paused || targetPlayer.rate == 0 else { return }
+            guard targetPlayer.timeControlStatus == .paused else { return }
             AppLog.debug("player", "向 AVPlayer 下发播放命令", metadata: playbackDebugMetadata(for: targetPlayer, extra: [
                 "command": "play",
                 "commandRate": String(rate),
             ]))
             suppressNextObservedPlaybackIntent(.play)
-            targetPlayer.playImmediately(atRate: rate)
+            if pictureInPicture.isCasting {
+                targetPlayer.playImmediately(atRate: rate)
+            } else {
+                if targetPlayer.defaultRate != rate { targetPlayer.defaultRate = rate }
+                targetPlayer.play()
+            }
         case .pause:
             guard targetPlayer.timeControlStatus != .paused || targetPlayer.rate != 0 else { return }
             AppLog.debug("player", "向 AVPlayer 下发暂停命令", metadata: playbackDebugMetadata(for: targetPlayer, extra: [
@@ -2125,6 +2264,9 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                             "sessionID": self.sessionID.uuidString, "foreground": String(self.shouldOwnExternalPlayback)
                         ])
                     }
+                    if self.frameDisplayState.hasRenderedFrame || self.pictureInPicture.isCasting {
+                        self.updateLoadingPresentation(for: player)
+                    }
                     self.applyPendingArtworkIfNeeded()
                     self.configureSponsorBlock()
                     self.updatePausedForDetailCollapse()
@@ -2193,6 +2335,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                         ])
                         Task { await self.reload() }
                     } else {
+                        self.loadingPresentation.stop()
                         self.errorText = detail
                     }
                     self.refreshSystemMediaSession()
@@ -2370,6 +2513,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         endTemporarySpeedBoost(on: player)
         let previousPreparation = activePreparation
         // The old source must be unbound before its proxy lease is released.
+        frameDisplayState.prepareForReplacement()
         player.replaceCurrentItem(with: nil)
         previousPreparation?.release()
         pageCache.clearPlaybackData()
@@ -2383,6 +2527,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         currentQn = info.quality; currentAudioQn = info.audioQuality
         applyPresentationMetadata(to: prep.item, for: next)
         player.replaceCurrentItem(with: prep.item)
+        beginLoadingPresentation()
         observePlaybackCompletion(for: player)
         interactiveVideo.replaceItemBinding(player: player, item: prep.item)
         interactiveMediaRevision &+= 1
@@ -2507,7 +2652,6 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
         let expectedQn = currentQn
         let expectedAudioQn = currentAudioQn
         let resumeAt = currentPlaybackTimeForRecovery()
-        let playbackRate = desiredPlaybackRate
 
         AppLog.info("player", "尝试使用播放页缓存恢复播放源", metadata: [
             "aid": String(aid),
@@ -2544,9 +2688,11 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             MediaNetwork.shared.waiting(sessionID, false)
             playerTimeControlObservation?.invalidate()
             playerTimeControlObservation = nil
+            let playbackRate = temporaryPlaybackRateRestore ?? previousPlayer.preferredPlaybackRate
             previousPlayer.pause()
             endTemporarySpeedBoost(on: previousPlayer)
             clearPlaybackCompletionObserver()
+            frameDisplayState.prepareForReplacement()
             previousPlayer.replaceCurrentItem(with: nil)
             pendingStartItem = prep.item
             let targetPlayer = makePreparingPlayer(for: prep.item)

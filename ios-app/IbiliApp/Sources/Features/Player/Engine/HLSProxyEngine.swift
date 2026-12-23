@@ -21,7 +21,7 @@ final class HLSProxyEngine: PlaybackEngine {
     private init() {}
 
     func makeItem(for source: PlayUrlDTO, startSeconds: Double, automatic: Bool,
-                  danmaku: CastDanmakuTrack?) async throws -> EnginePreparation {
+                  danmaku: CastDanmakuTrack?, onReceive: @escaping @Sendable (Int) -> Void) async throws -> EnginePreparation {
         let totalStart = CFAbsoluteTimeGetCurrent()
         let videoURLs = Self.validURLs(primary: source.url, backups: source.backupUrls)
         guard !videoURLs.isEmpty else {
@@ -44,10 +44,12 @@ final class HLSProxyEngine: PlaybackEngine {
                                      release: {}, exportDiagnostics: { _ in nil })
         }
         if !videoURLs[0].isFileURL { MediaNetwork.shared.playbackDemand() }
-        async let videoOutcome = Self.probeAndParse(label: "video", urls: videoURLs, hint: source.videoHead, automatic: automatic)
+        async let videoOutcome = Self.probeAndParse(label: "video", urls: videoURLs, hint: source.videoHead,
+                                                        automatic: automatic, onReceive: onReceive)
         async let audioOutcome: ProbeOutcome? = audioURLs.isEmpty
             ? nil
-            : Self.probeAndParse(label: "audio", urls: audioURLs, hint: source.audioHead, automatic: automatic)
+            : Self.probeAndParse(label: "audio", urls: audioURLs, hint: source.audioHead,
+                                           automatic: automatic, onReceive: onReceive)
         let video = try await videoOutcome
         let audio = try await audioOutcome
 
@@ -76,7 +78,8 @@ final class HLSProxyEngine: PlaybackEngine {
             videoHeightHint: source.videoHeight,
             videoFrameRateHint: source.videoFrameRate,
             videoRangeHint: source.videoRange,
-            danmaku: videoURLs[0].isFileURL ? nil : danmaku
+            danmaku: videoURLs[0].isFileURL ? nil : danmaku,
+            onReceive: onReceive
         )
         let masterURL = try await LocalHLSProxy.shared.register(token: token, source: registered)
         liveTokens.insert(token)
@@ -135,15 +138,14 @@ final class HLSProxyEngine: PlaybackEngine {
         liveTokens.removeAll()
     }
 
-    /// `true` only while the local proxy listener is still running and
-    /// at least one playback token remains registered. Returning `false`
-    /// after the app comes back from a long background spell is the
-    /// signal `PlayerView` uses to rebuild the AVPlayerItem against a
-    /// freshly-bound port.
-    func isAlive() async -> Bool {
-        guard !liveTokens.isEmpty else { return false }
-        let healthy = await LocalHLSProxy.shared.isHealthy()
-        return healthy && !liveTokens.isEmpty
+    /// A healthy listener can still serve an item whose original port or
+    /// Wi-Fi address is no longer usable after a network change.
+    func isAlive(for item: AVPlayerItem) async -> Bool {
+        guard let url = (item.asset as? AVURLAsset)?.url else { return true }
+        guard url.path.hasPrefix("/play/"), url.path.hasSuffix("/master.m3u8"),
+              let port = url.port, let host = url.host else { return true }
+        guard await LocalHLSProxy.shared.isHealthy() else { return false }
+        return LocalHLSProxy.shared.canServePlayback(host: host, port: port)
     }
 
     // MARK: - Helpers
@@ -154,10 +156,10 @@ final class HLSProxyEngine: PlaybackEngine {
     }
 
     private nonisolated static func probeAndParse(label: String, urls: [URL], hint: UInt64?,
-                                                  automatic: Bool) async throws -> ProbeOutcome {
+                                                  automatic: Bool, onReceive: @escaping @Sendable (Int) -> Void) async throws -> ProbeOutcome {
         let limit = UInt64(1_048_576)
         let length = min(limit, max(4096, hint ?? 65_536))
-        var race = try await ProxyURLLoader.shared.raceProbe(urls: urls, range: 0...(length - 1), automatic: automatic)
+        var race = try await ProxyURLLoader.shared.raceProbe(urls: urls, range: 0...(length - 1), automatic: automatic, onReceive: onReceive)
         while true {
             do {
                 let probe = try ISOBMFF.probe(race.data)
@@ -173,7 +175,7 @@ final class HLSProxyEngine: PlaybackEngine {
                 guard [.missingSidx, .missingMoov, .truncated].contains(error), count < end else {
                     throw HLSProxyEngineError.probeFailed(label: label, underlying: error)
                 }
-                let tail = try await ProxyURLLoader.shared.fetch(url: race.winnerURL, range: count...(end - 1))
+                let tail = try await ProxyURLLoader.shared.fetch(url: race.winnerURL, range: count...(end - 1), onReceive: onReceive)
                 guard tail.totalBytes == race.totalBytes, tail.validator == race.validator else {
                     throw ProxyLoaderError.invalidRange
                 }
