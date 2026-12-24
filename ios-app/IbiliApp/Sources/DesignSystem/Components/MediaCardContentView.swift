@@ -28,7 +28,10 @@ final class MediaCardContentView: UIView {
         layer.masksToBounds = true
         layer.borderWidth = 1 / UIScreen.main.scale
 
-        coverImageView.contentMode = .scaleAspectFit
+        // Feed sources can return covers with a narrower aspect ratio than
+        // the shared 16:9 card slot. Fill the slot so those covers do not
+        // leave visible side bands, while preserving their proportions.
+        coverImageView.contentMode = .scaleAspectFill
         coverImageView.clipsToBounds = true
         coverImageView.backgroundColor = .tertiarySystemFill
         coverImageView.isOpaque = true
