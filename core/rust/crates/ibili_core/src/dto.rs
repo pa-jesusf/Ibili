@@ -79,6 +79,9 @@ pub struct FeedItem {
 #[derive(Debug, Serialize, Clone)]
 pub struct FeedPage {
     pub items: Vec<FeedItem>,
+    /// Actual source used by the request. `auto` can resolve to app, web,
+    /// or desktop depending on the active session and endpoint fallback.
+    pub source: String,
 }
 
 #[derive(Debug, Serialize, Clone)]

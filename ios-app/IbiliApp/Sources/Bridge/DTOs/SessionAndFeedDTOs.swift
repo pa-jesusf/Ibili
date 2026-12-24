@@ -68,6 +68,7 @@ public enum TvQrPollDTO: Decodable {
 
 public struct FeedPageDTO: Decodable {
     public let items: [FeedItemDTO]
+    public let source: String
 }
 
 public struct FeedDislikeReasonDTO: Codable, Identifiable, Hashable {

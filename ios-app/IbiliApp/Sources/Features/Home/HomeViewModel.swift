@@ -23,6 +23,7 @@ final class HomeViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var isEnd = false
     @Published var errorText: String?
+    @Published private(set) var recommendFeedSource: String?
 
     private var idx: Int64 = 0
     private var page: Int64 = 1
@@ -103,6 +104,7 @@ final class HomeViewModel: ObservableObject {
                 try core.feedHome(idx: targetIdx, ps: 20, source: sourceRaw, refresh: isRefresh)
             }
             guard store.accepts(generation: requestGeneration) else { return }
+            recommendFeedSource = response.source
             let fresh = reset
                 ? store.replace(with: response.items, generation: requestGeneration)
                 : store.append(response.items, generation: requestGeneration)

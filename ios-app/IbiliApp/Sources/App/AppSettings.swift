@@ -100,10 +100,11 @@ enum HomeRecommendSource: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The official App recommendation grid uses a 4:3 cover slot. Other
-    /// sources keep Ibili's existing 16:9 card presentation.
-    var cardCoverAspectRatio: CGFloat {
-        self == .app ? 4.0 / 3.0 : 16.0 / 9.0
+    /// The App endpoint mainly returns 4:3 covers. Web and desktop endpoints
+    /// mainly return 16:9 covers. Resolve this from the response source because
+    /// `auto` may use any of those endpoints.
+    static func cardCoverAspectRatio(forResponseSource source: String) -> CGFloat {
+        source == "app" ? MediaCardLayout.appRecommendationCoverAspectRatio : MediaCardLayout.coverAspectRatio
     }
 }
 
@@ -397,7 +398,7 @@ final class AppSettings: ObservableObject {
             showPubdate: false,
             showAuthor: homeShowAuthor,
             stat: .none,
-            coverAspectRatio: homeRecommendSource.cardCoverAspectRatio
+            coverAspectRatio: MediaCardLayout.coverAspectRatio
         )
     }
 

@@ -16,6 +16,12 @@ struct ArticleCardInfo: Hashable {
     let categoryName: String
 }
 
+enum LiveFeedCoverPresentation {
+    static func url(for item: LiveFeedItemDTO) -> String {
+        item.systemCover.isEmpty ? item.cover : item.systemCover
+    }
+}
+
 struct MediaCardRenderModel: Hashable, Identifiable {
     var id: FeedStableIdentity { identity }
     let identity: FeedStableIdentity
@@ -73,7 +79,7 @@ struct MediaCardRenderModel: Hashable, Identifiable {
 
     init(live item: LiveFeedItemDTO, imageQuality: Int?) {
         self.init(identity: FeedStableIdentity(item), title: item.title,
-                  cover: item.systemCover.isEmpty ? item.cover : item.systemCover,
+                  cover: LiveFeedCoverPresentation.url(for: item),
                   author: item.uname, durationSec: 0, play: 0, danmaku: 0,
                   isAuthorFollowed: item.isFollowed, imageQuality: imageQuality,
                   meta: .init(showPlay: false, showDuration: false, showPubdate: false, showAuthor: true, stat: .none),
@@ -93,7 +99,8 @@ struct MediaCardRenderModel: Hashable, Identifiable {
         self.init(identity: .init(), title: item.title, cover: item.cover, author: "",
                   durationSec: 0, play: item.view, danmaku: item.reply, like: item.like, pubdate: item.pubTime,
                   imageQuality: imageQuality,
-                  meta: .init(showPlay: false, showDuration: false, showPubdate: false, showAuthor: false, stat: .none),
+                  meta: .init(showPlay: false, showDuration: false, showPubdate: false, showAuthor: false,
+                              stat: .none, coverAspectRatio: MediaCardLayout.searchArticleCoverAspectRatio),
                   articleInfo: .init(description: item.desc, categoryName: item.categoryName))
     }
 

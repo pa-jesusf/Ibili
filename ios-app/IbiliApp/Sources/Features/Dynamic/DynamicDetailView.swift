@@ -408,15 +408,17 @@ private struct DetailBody: View {
     }
 
     private func detailArticle(_ article: DynamicArticleDTO) -> some View {
+        let coverWidth: CGFloat = 110
+        let coverHeight = coverWidth / MediaCardLayout.dynamicArticleThumbnailAspectRatio
         return Button(action: onOpenArticle) {
             HStack(spacing: 10) {
                 if !article.cover.isEmpty {
-                    RemoteImage(url: article.cover, contentMode: .fill,
-                                targetPointSize: CGSize(width: 110, height: 78), quality: 82)
-                    .frame(width: 110, height: 78)
+                    RemoteImage(url: article.cover, contentMode: .fit,
+                                targetPointSize: CGSize(width: coverWidth, height: coverHeight), quality: 82)
+                    .frame(width: coverWidth, height: coverHeight)
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .cardArtwork(url: article.cover, size: CGSize(width: 110, height: 78), quality: 82)
+                    .cardArtwork(url: article.cover, size: CGSize(width: coverWidth, height: coverHeight), quality: 82)
                 }
                 VStack(alignment: .leading, spacing: 5) {
                     Label("专栏", systemImage: "doc.text")

@@ -865,14 +865,15 @@ private struct ArticleBanner: View {
 
     var body: some View {
         let coverWidth: CGFloat = 92
+        let coverHeight = coverWidth / MediaCardLayout.dynamicArticleThumbnailAspectRatio
         HStack(spacing: 10) {
             if !article.cover.isEmpty {
-                RemoteImage(url: article.cover, contentMode: .fill,
-                            targetPointSize: CGSize(width: coverWidth, height: coverWidth * 0.72), quality: 78)
-                    .frame(width: coverWidth, height: coverWidth * 0.72)
+                RemoteImage(url: article.cover, contentMode: .fit,
+                            targetPointSize: CGSize(width: coverWidth, height: coverHeight), quality: 78)
+                    .frame(width: coverWidth, height: coverHeight)
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .cardArtwork(url: article.cover, size: CGSize(width: coverWidth, height: coverWidth * 0.72), quality: 78)
+                    .cardArtwork(url: article.cover, size: CGSize(width: coverWidth, height: coverHeight), quality: 78)
             }
             VStack(alignment: .leading, spacing: 5) {
                 Label("专栏", systemImage: "doc.text")

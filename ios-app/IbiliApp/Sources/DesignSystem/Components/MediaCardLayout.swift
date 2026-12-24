@@ -4,6 +4,13 @@ import CoreGraphics
 /// below it. Shared by home, search, live grids and split transitions.
 struct MediaCardLayout {
     static let coverAspectRatio: CGFloat = 16 / 9
+    /// Median from sampled `/x/v2/feed/index` App recommendation covers.
+    static let appRecommendationCoverAspectRatio: CGFloat = 4 / 3
+    /// Median from sampled search article covers across two keywords.
+    static let searchArticleCoverAspectRatio: CGFloat = 3.4
+    /// Dynamic article covers vary widely. A square frame matches the sample
+    /// median while `.fit` keeps the complete source image visible.
+    static let dynamicArticleThumbnailAspectRatio: CGFloat = 1
     let width: CGFloat
     let showsAuthor: Bool
     let showsMetadata: Bool

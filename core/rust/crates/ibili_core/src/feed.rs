@@ -370,7 +370,10 @@ impl Core {
                 }
             })
             .collect();
-        Ok(FeedPage { items })
+        Ok(FeedPage {
+            items,
+            source: if desktop { "desktop" } else { "web" }.into(),
+        })
     }
 
     /// Mirrors `VideoHttp.rcmdVideoListApp` from upstream PiliPlus
@@ -447,7 +450,10 @@ impl Core {
             })
             .collect();
         self.enrich_feed_follow_state(&mut items)?;
-        Ok(FeedPage { items })
+        Ok(FeedPage {
+            items,
+            source: "app".into(),
+        })
     }
 
     /// Mirrors PiliPlus `VideoHttp.hotVideoList`
@@ -485,7 +491,10 @@ impl Core {
             })
             .collect();
         self.enrich_feed_follow_state(&mut items)?;
-        Ok(FeedPage { items })
+        Ok(FeedPage {
+            items,
+            source: "popular".into(),
+        })
     }
 
     fn enrich_feed_follow_state(&self, items: &mut [FeedItem]) -> CoreResult<()> {

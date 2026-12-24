@@ -306,8 +306,11 @@ struct SearchResultsView: View {
         let size: CGSize
         let quality: Int?
         switch vm.selectedType {
-        case .video, .live, .article:
+        case .video, .live:
             size = CGSize(width: cardWidth, height: cardWidth / MediaCardLayout.coverAspectRatio)
+            quality = settings.resolvedImageQuality()
+        case .article:
+            size = CGSize(width: cardWidth, height: cardWidth / MediaCardLayout.searchArticleCoverAspectRatio)
             quality = settings.resolvedImageQuality()
         case .user:
             size = CGSize(width: 46, height: 46)

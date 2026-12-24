@@ -169,6 +169,8 @@ private struct HomeFeedPage: View {
         var config = settings.homeCardMeta
         if vm.section != .recommend {
             config.coverAspectRatio = MediaCardLayout.coverAspectRatio
+        } else if let source = vm.recommendFeedSource {
+            config.coverAspectRatio = HomeRecommendSource.cardCoverAspectRatio(forResponseSource: source)
         }
         return config
     }
@@ -486,7 +488,7 @@ private struct HomeLiveFeedPage: View {
     }
 
     private func openLiveItem(_ item: LiveFeedItemDTO) {
-        let cover = item.systemCover.isEmpty ? item.cover : item.systemCover
+        let cover = LiveFeedCoverPresentation.url(for: item)
         if isInPlayerHostNavigation {
             router.openLive(
                 roomID: item.roomID,
@@ -512,15 +514,9 @@ private struct HomeLiveFeedPage: View {
     }
 
     private func prefetchLiveCovers(_ items: [LiveFeedItemDTO], cardWidth: CGFloat) {
-        let covers = items.map { item in
-            item.systemCover.isEmpty ? item.cover : item.systemCover
-        }
         CoverImagePrefetcher.shared.prefetch(
-            covers,
-            targetPointSize: CGSize(
-                width: cardWidth,
-                height: cardWidth / MediaCardLayout.coverAspectRatio
-            ),
+            items.map { LiveFeedCoverPresentation.url(for: $0) },
+            targetPointSize: CGSize(width: cardWidth, height: cardWidth / MediaCardLayout.coverAspectRatio),
             quality: settings.resolvedImageQuality()
         )
     }
