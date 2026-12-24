@@ -7,6 +7,7 @@ struct MediaCardLayout {
     let width: CGFloat
     let showsAuthor: Bool
     let showsMetadata: Bool
+    var coverAspectRatio = MediaCardLayout.coverAspectRatio
     var showsDuration = false
     var showsOverflowMenu = true
     var showsCover = true
@@ -36,7 +37,7 @@ struct MediaCardLayout {
     private var metadataHeight: CGFloat { width < 150 ? max(16, CGFloat(compactMetadataLines) * 14) : 16 }
 
     // Rounding the height before aspect-fit adds a letterbox seam at the edge.
-    var coverHeight: CGFloat { showsCover ? width / Self.coverAspectRatio : 0 }
+    var coverHeight: CGFloat { showsCover ? width / coverAspectRatio : 0 }
     var horizontalInset: CGFloat { width < 220 ? 10 : 14 }
     var cornerRadius: CGFloat { width < 150 ? 12 : 16 }
     var titleFontSize: CGFloat { width < 150 ? 14 : 15 }

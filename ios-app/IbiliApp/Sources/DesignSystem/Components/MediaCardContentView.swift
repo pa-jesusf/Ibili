@@ -28,10 +28,7 @@ final class MediaCardContentView: UIView {
         layer.masksToBounds = true
         layer.borderWidth = 1 / UIScreen.main.scale
 
-        // Feed sources can return covers with a narrower aspect ratio than
-        // the shared 16:9 card slot. Fill the slot so those covers do not
-        // leave visible side bands, while preserving their proportions.
-        coverImageView.contentMode = .scaleAspectFill
+        coverImageView.contentMode = .scaleAspectFit
         coverImageView.clipsToBounds = true
         coverImageView.backgroundColor = .tertiarySystemFill
         coverImageView.isOpaque = true
@@ -198,7 +195,8 @@ final class MediaCardContentView: UIView {
     static func preferredHeight(width: CGFloat, meta: FeedCardMetaConfig) -> CGFloat {
         MediaCardLayout(width: width, showsAuthor: meta.showAuthor,
                         showsMetadata: meta.showPlay || (!meta.statOnPublicationRow && meta.stat != .none),
-                        showsDuration: meta.showDuration, showsPubdate: meta.showPubdate,
+                        coverAspectRatio: meta.coverAspectRatio, showsDuration: meta.showDuration,
+                        showsPubdate: meta.showPubdate,
                         showsStatWithPubdate: meta.statOnPublicationRow && meta.stat != .none,
                         compactMetadataLines: metadataLines(meta)).height
     }
@@ -209,7 +207,8 @@ final class MediaCardContentView: UIView {
 
     private static func layout(width: CGFloat, model: MediaCardRenderModel) -> MediaCardLayout {
         MediaCardLayout(width: width, showsAuthor: model.meta.showAuthor,
-                        showsMetadata: model.liveInfo != nil || showsMetadata(model), showsDuration: model.meta.showDuration,
+                        showsMetadata: model.liveInfo != nil || showsMetadata(model),
+                        coverAspectRatio: model.meta.coverAspectRatio, showsDuration: model.meta.showDuration,
                         showsOverflowMenu: model.liveInfo == nil && model.articleInfo == nil,
                         showsCover: model.articleInfo == nil || !model.cover.isEmpty,
                         showsSummary: model.articleInfo?.description.isEmpty == false,
@@ -310,7 +309,7 @@ final class MediaCardContentView: UIView {
         let configuration = ExtendedCoverBackdrop.Configuration(panelAspectRatio: layout.infoHeight / targetWidth,
                                                                 titleInsetRatio: (layout.titleFrame.minY + 4 - layout.coverHeight) / targetWidth,
                                                                 red: red, green: green, blue: blue)
-        let targetSize = CGSize(width: targetWidth, height: targetWidth / MediaCardLayout.coverAspectRatio)
+        let targetSize = CGSize(width: targetWidth, height: targetWidth / model.meta.coverAspectRatio)
         let resolved = BiliImageURL.resized(rawURL, pointSize: targetSize, quality: quality)
         guard let url = URL(string: resolved) else {
             imageTask?.cancel()

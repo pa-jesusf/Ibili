@@ -505,7 +505,7 @@ extension HomeFeedCollectionViewController: UICollectionViewDataSourcePrefetchin
             ?? 180
         CoverImagePrefetcher.shared.prefetch(
             covers,
-            targetPointSize: CGSize(width: width, height: width / MediaCardLayout.coverAspectRatio),
+            targetPointSize: CGSize(width: width, height: width / meta.coverAspectRatio),
             quality: imageQuality
         )
     }

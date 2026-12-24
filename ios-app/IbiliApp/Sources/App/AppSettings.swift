@@ -99,6 +99,12 @@ enum HomeRecommendSource: String, CaseIterable, Identifiable, Sendable {
         case .desktop: return "使用哔哩哔哩桌面客户端的推荐参数。"
         }
     }
+
+    /// The official App recommendation grid uses a 4:3 cover slot. Other
+    /// sources keep Ibili's existing 16:9 card presentation.
+    var cardCoverAspectRatio: CGFloat {
+        self == .app ? 4.0 / 3.0 : 16.0 / 9.0
+    }
 }
 
 /// CDN selection for Bilibili media URLs. Names mirror upstream PiliPlus's
@@ -192,6 +198,7 @@ struct FeedCardMetaConfig: Equatable, Hashable {
     var showAuthor: Bool
     var stat: FeedCardStat
     var statOnPublicationRow = false
+    var coverAspectRatio: CGFloat = 16.0 / 9.0
 
     static let standard = FeedCardMetaConfig(
         showPlay: true,
@@ -389,7 +396,8 @@ final class AppSettings: ObservableObject {
             showDuration: homeShowDuration,
             showPubdate: false,
             showAuthor: homeShowAuthor,
-            stat: .none
+            stat: .none,
+            coverAspectRatio: homeRecommendSource.cardCoverAspectRatio
         )
     }
 

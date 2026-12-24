@@ -137,7 +137,7 @@ private struct HomeFeedPage: View {
                 items: vm.items,
                 columns: columns,
                 imageQuality: settings.resolvedImageQuality(),
-                meta: settings.homeCardMeta,
+                meta: cardMeta,
                 isLoading: vm.isLoading,
                 isEnd: vm.isEnd,
                 scrollToTopSignal: scrollToTopSignal,
@@ -163,6 +163,14 @@ private struct HomeFeedPage: View {
                 }
             }
         }
+    }
+
+    private var cardMeta: FeedCardMetaConfig {
+        var config = settings.homeCardMeta
+        if vm.section != .recommend {
+            config.coverAspectRatio = MediaCardLayout.coverAspectRatio
+        }
+        return config
     }
 
     private func homeErrorState(_ message: String) -> some View {
