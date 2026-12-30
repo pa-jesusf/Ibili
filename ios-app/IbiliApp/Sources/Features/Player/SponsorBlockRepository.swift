@@ -6,15 +6,130 @@ actor SponsorBlockRepository {
     @MainActor private static var repositories: [String: SponsorBlockRepository] = [:]
 
     @MainActor static func forServer(_ server: String) -> SponsorBlockRepository {
-        if let existing = repositories[server] { return existing }
+        forServers([server])
+    }
+
+    @MainActor static func forServers(_ servers: [String]) -> SponsorBlockRepository {
+        var seen = Set<String>()
+        let normalized = servers.compactMap { value -> String? in
+            guard let normalized = SponsorServer.normalize(value), seen.insert(normalized).inserted else { return nil }
+            return normalized
+        }
+        let selected = normalized.isEmpty ? [SponsorServer.community] : normalized
+        let key = selected.joined(separator: "\n")
+        if let existing = repositories[key] { return existing }
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let folder = server == SponsorServer.community ? "Ibili/SponsorSegments"
-            : "Ibili/SponsorServers/\(SponsorServer.digest(server))"
-        let repo = SponsorBlockRepository(directory: caches.appendingPathComponent(folder), server: server,
-            fetchLabels: { try await CoreClient.shared.fetchSponsorLabels(prefix: $0, server: server) },
-            fetch: { try await CoreClient.shared.fetchSponsorAnnotations($0, server: server, priority: $1) })
-        repositories[server] = repo
+        let primary = selected[0]
+        let folder = selected.count == 1 && primary == SponsorServer.community
+            ? "Ibili/SponsorSegments"
+            : "Ibili/SponsorServers/\(SponsorServer.digest(key))"
+        let repo = SponsorBlockRepository(directory: caches.appendingPathComponent(folder), server: primary,
+            fetchLabels: { prefix in
+                await Self.fetchLabels(prefix: prefix, servers: selected)
+            },
+            fetch: { key, priority in
+                try await Self.fetchAnnotations(key: key, servers: selected, priority: priority)
+            })
+        repositories[key] = repo
         return repo
+    }
+
+    nonisolated private static func fetchAnnotations(key: SponsorVideoKey, servers: [String], priority: TaskPriority) async throws -> SponsorAnnotations {
+        let results = await withTaskGroup(of: Result<SponsorAnnotations, Error>.self, returning: [Result<SponsorAnnotations, Error>].self) { group in
+            for server in servers {
+                group.addTask {
+                    do {
+                        return .success(try await CoreClient.shared.fetchSponsorAnnotations(key, server: server, priority: priority))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            }
+            var values: [Result<SponsorAnnotations, Error>] = []
+            for await value in group { values.append(value) }
+            return values
+        }
+        let annotations = results.compactMap { if case .success(let value) = $0 { return value } else { return nil } }
+        guard !annotations.isEmpty else {
+            throw results.compactMap { if case .failure(let error) = $0 { return error } else { return nil } }.first
+                ?? CoreError(category: "network", message: "所有空降助手来源均不可用", code: nil)
+        }
+        return merge(annotations)
+    }
+
+    nonisolated private static func fetchLabels(prefix: String, servers: [String]) async -> SponsorLabelBucket {
+        let results = await withTaskGroup(of: Result<SponsorLabelBucket, Error>.self, returning: [Result<SponsorLabelBucket, Error>].self) { group in
+            for server in servers {
+                group.addTask {
+                    do { return .success(try await CoreClient.shared.fetchSponsorLabels(prefix: prefix, server: server)) }
+                    catch { return .failure(error) }
+                }
+            }
+            var values: [Result<SponsorLabelBucket, Error>] = []
+            for await value in group { values.append(value) }
+            return values
+        }
+        var labels: [String: SponsorVideoLabel] = [:]
+        var hasSupported = false
+        var hasMissing = false
+        for result in results {
+            guard case .success(let bucket) = result else { continue }
+            switch bucket.status {
+            case .supported:
+                hasSupported = true
+                for label in bucket.labels ?? [] { labels[label.bvid] = label }
+            case .missing: hasMissing = true
+            case .unsupported: break
+            }
+        }
+        if hasSupported {
+            return SponsorLabelBucket(status: labels.isEmpty ? .missing : .supported,
+                                      labels: labels.values.sorted { $0.bvid < $1.bvid })
+        }
+        return SponsorLabelBucket(status: hasMissing ? .missing : .unsupported, labels: nil)
+    }
+
+    /// Merge equivalent marks from independent services. A duplicate UUID is
+    /// always the same annotation. Mirrors that generated a new UUID for an
+    /// overlapping range are merged only when most of the shorter range is
+    /// covered, preserving neighboring marks with the same category.
+    nonisolated static func merge(_ values: [SponsorAnnotations]) -> SponsorAnnotations {
+        var segments: [SponsorSegment] = []
+        var fullLabel: SponsorCategory?
+        for value in values {
+            if let category = value.fullLabel {
+                if category == .sponsor || fullLabel == nil { fullLabel = category }
+            }
+            for incoming in value.segments where incoming.start.isFinite && incoming.end.isFinite && incoming.end > incoming.start {
+                if let duplicate = segments.firstIndex(where: { $0.id == incoming.id && $0.cid == incoming.cid }) {
+                    let current = segments[duplicate]
+                    segments[duplicate] = SponsorSegment(id: current.id, cid: current.cid,
+                        category: current.category,
+                        start: min(current.start, incoming.start), end: max(current.end, incoming.end),
+                        videoDuration: max(current.videoDuration, incoming.videoDuration))
+                    continue
+                }
+                if let overlap = segments.firstIndex(where: { current in
+                    guard current.cid == incoming.cid, current.category == incoming.category else { return false }
+                    let shared = min(current.end, incoming.end) - max(current.start, incoming.start)
+                    let shorter = min(current.end - current.start, incoming.end - incoming.start)
+                    return shared > 0 && shorter > 0 && shared / shorter >= 0.6
+                }) {
+                    let current = segments[overlap]
+                    segments[overlap] = SponsorSegment(id: current.id, cid: current.cid,
+                        category: current.category,
+                        start: min(current.start, incoming.start), end: max(current.end, incoming.end),
+                        videoDuration: max(current.videoDuration, incoming.videoDuration))
+                } else {
+                    segments.append(incoming)
+                }
+            }
+        }
+        segments.sort {
+            if $0.start == $1.start { return $0.end < $1.end }
+            return $0.start < $1.start
+        }
+        return SponsorAnnotations(segments: segments, fullLabel: fullLabel)
     }
 
     private let server: String

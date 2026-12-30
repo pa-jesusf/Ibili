@@ -2253,6 +2253,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             Task { @MainActor [weak self, weak item] in
                 guard let self, let item, self.player?.currentItem === item,
                       self.isVideoReady, !self.isClosing else { return }
+                MediaNetwork.shared.notePlaybackStall()
                 self.requestNetworkPathRecovery(trigger: "playback-stalled")
             }
         }

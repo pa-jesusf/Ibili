@@ -36,6 +36,20 @@ struct SponsorBlockSettingsView: View {
                 }
                 .disabled(serverDraft == SponsorServer.community && settings.sponsorServer == SponsorServer.community)
             }
+            Section {
+                ForEach(SponsorServer.knownMirrors, id: \.self) { server in
+                    Toggle(isOn: Binding(
+                        get: { settings.sponsorSourceServers.contains(server) },
+                        set: { settings.setSponsorSourceEnabled($0, for: server) }
+                    )) {
+                        Text(URL(string: server)?.host ?? server)
+                    }
+                }
+            } header: {
+                Text("聚合来源")
+            } footer: {
+                Text("默认同时查询多个社区镜像，并按时间段去重合并。网络不可达的来源会被忽略，不会阻塞视频播放。")
+            }
             Section("片段类型") {
                 ForEach(SponsorCategory.allCases) { category in
                     Picker(category.label, selection: Binding(
@@ -65,7 +79,7 @@ struct SponsorBlockSettingsView: View {
                 Button(cleared ? "片段缓存已清理" : "清理片段缓存") {
                     clearing = true
                     Task {
-                        await SponsorBlockRepository.forServer(settings.sponsorServer).clear()
+                        await SponsorBlockRepository.forServers(settings.sponsorConfiguration.sourceServers).clear()
                         clearing = false
                         cleared = true
                     }

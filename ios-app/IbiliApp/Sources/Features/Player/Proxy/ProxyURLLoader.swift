@@ -82,16 +82,72 @@ final class ProxyURLLoader: @unchecked Sendable {
         try await MediaByteStore.shared.read(resource, range: range, retain: retain) { [self] missing in
             var last: Error = ProxyLoaderError.allCandidatesFailed
             let candidates = automatic ? MediaNetwork.shared.rank(urls) : urls
-            for url in candidates {
+
+            func fetchCandidate(_ url: URL, _ requested: Range<Int64>) async throws -> Data {
+                let response = try await fetch(
+                    url: url,
+                    range: UInt64(requested.lowerBound)...UInt64(requested.upperBound - 1),
+                    priority: retain ? URLSessionTask.highPriority : URLSessionTask.lowPriority,
+                    onReceive: onReceive
+                )
+                guard response.totalBytes == resource.size,
+                      resource.validator == nil || response.validator == resource.validator || automatic else {
+                    throw ProxyLoaderError.invalidRange
+                }
+                return response.data
+            }
+
+            // BiCoBiCo keeps the current route alive while probing a second
+            // route and only hands over after the candidate has supplied a
+            // matching prefix. The local proxy cannot splice two TCP streams
+            // directly, so we use the same principle at the next media range
+            // boundary. Only a short window after a real stall enables this
+            // extra request, keeping normal playback's traffic unchanged.
+            if automatic,
+               candidates.count > 1,
+               MediaNetwork.shared.shouldProbeAlternateRoutes {
+                let probeLength = min(Int64(256 * 1024), Int64(missing.count))
+                let probeRange = missing.lowerBound..<(missing.lowerBound + probeLength)
                 do {
-                    let response = try await fetch(url: url, range: UInt64(missing.lowerBound)...UInt64(missing.upperBound - 1),
-                                                   priority: retain ? URLSessionTask.highPriority : URLSessionTask.lowPriority,
-                                                   onReceive: onReceive)
-                    guard response.totalBytes == resource.size,
-                          resource.validator == nil || response.validator == resource.validator else {
+                    let race = try await raceProbe(
+                        urls: Array(candidates.prefix(2)),
+                        range: UInt64(probeRange.lowerBound)...UInt64(probeRange.upperBound - 1),
+                        automatic: true
+                    )
+                    guard race.totalBytes == resource.size,
+                          resource.validator == nil || race.validator == resource.validator || automatic else {
                         throw ProxyLoaderError.invalidRange
                     }
-                    return response.data
+                    // The race did not feed the loading meter because a
+                    // losing request may have delivered bytes as well. Count
+                    // only the winner's accepted prefix.
+                    onReceive?(race.data.count)
+                    if probeRange.upperBound == missing.upperBound {
+                        return race.data
+                    }
+                    let tailRange = probeRange.upperBound..<missing.upperBound
+                    var tailCandidates = [race.winnerURL]
+                    tailCandidates.append(contentsOf: candidates.filter { $0 != race.winnerURL })
+                    for candidate in tailCandidates {
+                        do {
+                            let tail = try await fetchCandidate(candidate, tailRange)
+                            var combined = race.data
+                            combined.append(tail)
+                            return combined
+                        } catch {
+                            try Task.checkCancellation()
+                            last = error
+                        }
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    last = error
+                }
+            }
+
+            for url in candidates {
+                do {
+                    return try await fetchCandidate(url, missing)
                 } catch {
                     try Task.checkCancellation()
                     last = error

@@ -114,6 +114,15 @@ final class MediaTransferTests: XCTestCase {
         XCTAssertEqual(bytes, Data(0..<100))
     }
 
+    func testPlaybackStallEnablesOnlyShortAlternateProbeWindow() {
+        let network = MediaNetwork.shared
+        XCTAssertFalse(network.shouldProbeAlternateRoutes)
+        network.notePlaybackStall()
+        if network.mode == .wifi {
+            XCTAssertTrue(network.shouldProbeAlternateRoutes)
+        }
+    }
+
     func testOverlappingInflightReadSharesBytes() async throws {
         let store = MediaByteStore()
         let resource = MediaResource(url: url, size: 20, validator: "three", head: Data())

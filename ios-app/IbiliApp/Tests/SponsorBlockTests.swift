@@ -33,6 +33,27 @@ final class SponsorBlockTests: XCTestCase {
         XCTAssertTrue(value.isEnabled(for: "BV1fk4y1E7r3"))
     }
 
+    func testConfiguredSourcesAreDeduplicatedAndIncludePrimary() {
+        let value = SponsorConfiguration(server: "https://EXAMPLE.org/", additionalServers: [
+            "https://example.org",
+            "https://bsb.prts.cc",
+        ])
+        XCTAssertEqual(value.sourceServers, ["https://example.org", "https://bsb.prts.cc"])
+    }
+
+    func testAggregatedAnnotationsMergeDuplicateAndMostlyOverlappingMirrors() {
+        let first = SponsorAnnotations(segments: [segment("one", 10, 20)])
+        let second = SponsorAnnotations(segments: [
+            segment("one", 10, 20),
+            segment("mirror", 11, 21),
+            segment("neighbor", 22, 25),
+        ])
+        let merged = SponsorBlockRepository.merge([first, second])
+        XCTAssertEqual(merged.segments.map(\.id), ["one", "neighbor"])
+        XCTAssertEqual(merged.segments[0].start, 10)
+        XCTAssertEqual(merged.segments[0].end, 21)
+    }
+
     func testSlowCommunityServiceCannotBlockBilibiliReadsOrWrites() async throws {
         let entered = expectation(description: "Community request is in progress")
         let independent = expectation(description: "Bilibili requests complete independently")

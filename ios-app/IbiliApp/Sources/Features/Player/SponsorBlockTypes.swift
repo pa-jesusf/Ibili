@@ -4,6 +4,23 @@ import CryptoKit
 enum SponsorServer {
     static let community = "https://bili-community-segments-pilot-20261205.young-heart-7bbd.workers.dev/community"
 
+    /// Public mirrors used by BiCoBiCo's community-source implementation.
+    /// They all expose the compatible SponsorBlock `/api/skipSegments`
+    /// protocol. The two mirrors below are enabled for new installations.
+    /// The remaining mirrors stay available in settings and can be enabled
+    /// when a network can reach them reliably.
+    static let knownMirrors = [
+        "https://bsb.prts.cc",
+        "https://bsb.mugendaimewtype.com",
+        "https://120-25-171-215.sslip.io",
+        "https://bsb.958008.xyz",
+        "https://bsb.nekoha149.dpdns.org",
+    ]
+    static let defaultMirrors = [
+        "https://bsb.prts.cc",
+        "https://bsb.nekoha149.dpdns.org",
+    ]
+
     static func normalize(_ input: String) -> String? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.contains(where: { $0.isWhitespace }), !text.contains("\\"),
@@ -72,6 +89,7 @@ enum SponsorSkipPolicy: String, Codable, CaseIterable, Identifiable, Sendable {
 
 struct SponsorConfiguration: Equatable, Sendable {
     var server = SponsorServer.community
+    var additionalServers = SponsorServer.defaultMirrors
     var enabled = true
     var showsNotification = true
     var policies: [SponsorCategory: SponsorSkipPolicy] = [:]
@@ -80,6 +98,14 @@ struct SponsorConfiguration: Equatable, Sendable {
         policies[category] ?? category.defaultPolicy
     }
     func isEnabled(for bvid: String) -> Bool { enabled && !disabledVideos.contains(bvid) }
+
+    var sourceServers: [String] {
+        var seen = Set<String>()
+        return ([server] + additionalServers).compactMap { value in
+            guard let normalized = SponsorServer.normalize(value), seen.insert(normalized).inserted else { return nil }
+            return normalized
+        }
+    }
 }
 
 struct SponsorVideoKey: Codable, Hashable, Sendable {

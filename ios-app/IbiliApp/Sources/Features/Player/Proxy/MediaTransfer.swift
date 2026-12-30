@@ -27,6 +27,7 @@ final class MediaNetwork: @unchecked Sendable {
         var waiting = Set<UUID>()
         var activeUntil: TimeInterval = 0
         var pathSignature: String?
+        var alternateProbeUntil: TimeInterval = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let monitor = NWPathMonitor()
@@ -96,6 +97,26 @@ final class MediaNetwork: @unchecked Sendable {
 
     func playbackDemand() {
         state.withLock { $0.activeUntil = ProcessInfo.processInfo.systemUptime + 4 }
+    }
+
+    /// A stalled AVPlayer item does not necessarily mean that the current
+    /// CDN request failed. The socket can remain open while delivering bytes
+    /// too slowly. Keep a short probe window so the next media range can
+    /// compare another candidate before committing to the old route again.
+    func notePlaybackStall() {
+        state.withLock { state in
+            state.alternateProbeUntil = max(
+                state.alternateProbeUntil,
+                ProcessInfo.processInfo.systemUptime + 20
+            )
+        }
+    }
+
+    var shouldProbeAlternateRoutes: Bool {
+        state.withLock { state in
+            state.mode == .wifi
+                && state.alternateProbeUntil > ProcessInfo.processInfo.systemUptime
+        }
     }
 
     func rank(_ urls: [URL]) -> [URL] {

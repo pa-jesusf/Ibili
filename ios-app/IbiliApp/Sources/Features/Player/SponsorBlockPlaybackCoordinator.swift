@@ -126,7 +126,7 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
     }
 
     func configure(_ value: SponsorConfiguration) {
-        if value.server != configuration.server, let player, let item, let key {
+        if value.sourceServers != configuration.sourceServers, let player, let item, let key {
             let directories = offlineDirectories
             detach()
             bind(player: player, item: item, key: key, offlineOnly: offlineOnly, offlineDirectories: directories,
@@ -182,13 +182,13 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
         let canSynchronize = configuration.isEnabled(for: key.bvid)
         if canSynchronize { installJumpObserver() }
         syncState = canSynchronize ? .loading : .disabled
-        let server = configuration.server
-        let repository = repository ?? SponsorBlockRepository.forServer(server)
+        let sourceServers = configuration.sourceServers
+        let repository = repository ?? SponsorBlockRepository.forServers(sourceServers)
         syncTask = Task { [weak self, offlineDirectories, offlineOnly] in
             var cached = await repository.cached(key)
             for directory in offlineDirectories {
                 if let pinned = await repository.cached(key, offlineDirectory: directory),
-                   offlineOnly || (pinned.server ?? SponsorServer.community) == server,
+                   offlineOnly || sourceServers.contains(pinned.server ?? SponsorServer.community),
                    cached == nil || pinned.fetchedAt > cached!.fetchedAt { cached = pinned }
             }
             guard let self, self.matches(expected, player: player, item: item), self.syncGeneration == syncID, !Task.isCancelled else { return }
