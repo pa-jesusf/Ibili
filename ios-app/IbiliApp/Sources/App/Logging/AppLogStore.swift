@@ -293,20 +293,37 @@ enum AppLog {
                       metadata: [String: String] = [:]) {
         var merged = metadata
         if let error {
-            merged["error"] = error.localizedDescription
+            merged["error"] = redacted(error.localizedDescription)
         }
         write(level: .error, category: category, message: message, metadata: merged)
+    }
+
+    /// Network errors often echo the complete request URL. Bilibili media
+    /// URLs can contain short-lived access keys and signatures, so diagnostic
+    /// logs must retain the host and failure reason without persisting those
+    /// credentials.
+    static func redacted(_ value: String) -> String {
+        let pattern = #"(?i)([?& ](?:access_key|access_token|accesskey|accesstoken|token|sign|auth|sessdata|bili_jct|bilijct|buvid3|dedeuserid|cookie)=)[^&\s)]+"#
+        guard let expression = try? NSRegularExpression(pattern: pattern) else { return value }
+        let range = NSRange(value.startIndex..<value.endIndex, in: value)
+        return expression.stringByReplacingMatches(
+            in: value,
+            options: [],
+            range: range,
+            withTemplate: "$1<redacted>"
+        )
     }
 
     private static func write(level: AppLogLevel,
                               category: String,
                               message: String,
                               metadata: [String: String]) {
+        let sanitizedMetadata = metadata.mapValues(redacted)
         Task { @MainActor in
             AppLogStore.shared.log(level: level,
                                    category: category,
                                    message: message,
-                                   metadata: metadata)
+                                   metadata: sanitizedMetadata)
         }
     }
 }

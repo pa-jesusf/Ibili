@@ -98,11 +98,11 @@ final class ProxyURLLoader: @unchecked Sendable {
             }
 
             // BiCoBiCo keeps the current route alive while probing a second
-            // route and only hands over after the candidate has supplied a
-            // matching prefix. The local proxy cannot splice two TCP streams
-            // directly, so we use the same principle at the next media range
-            // boundary. Only a short window after a real stall enables this
-            // extra request, keeping normal playback's traffic unchanged.
+            // route and only hands over after a candidate prefix is ready.
+            // The local proxy cannot splice two TCP streams directly, so we
+            // apply the same bounded probe at the next media range boundary.
+            // Only a short window after a real stall enables this extra
+            // request, keeping normal playback's traffic unchanged.
             if automatic,
                candidates.count > 1,
                MediaNetwork.shared.shouldProbeAlternateRoutes {
@@ -117,6 +117,13 @@ final class ProxyURLLoader: @unchecked Sendable {
                     guard race.totalBytes == resource.size,
                           resource.validator == nil || race.validator == resource.validator || automatic else {
                         throw ProxyLoaderError.invalidRange
+                    }
+                    if let original = candidates.first, original != race.winnerURL {
+                        AppLog.info("player", "卡顿后切换媒体线路", metadata: [
+                            "from": Self.displayHost(original),
+                            "to": Self.displayHost(race.winnerURL),
+                            "probeBytes": String(race.data.count),
+                        ])
                     }
                     // The race did not feed the loading meter because a
                     // losing request may have delivered bytes as well. Count

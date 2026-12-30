@@ -2,6 +2,15 @@ import XCTest
 @testable import Ibili
 
 final class AppLogStoreTests: XCTestCase {
+    func testNetworkErrorRedactionPreservesFailureContextWithoutCredentials() {
+        let value = AppLog.redacted("connection failed for https://cdn.example/video?access_key=secret&sign=abc123")
+        XCTAssertTrue(value.contains("https://cdn.example/video"))
+        XCTAssertTrue(value.contains("access_key=<redacted>"))
+        XCTAssertTrue(value.contains("sign=<redacted>"))
+        XCTAssertFalse(value.contains("secret"))
+        XCTAssertFalse(value.contains("abc123"))
+    }
+
     @MainActor
     func testErrorDuringStartupNeverOverwritesRestoredHistory() async {
         let gate = LogStartupGate()

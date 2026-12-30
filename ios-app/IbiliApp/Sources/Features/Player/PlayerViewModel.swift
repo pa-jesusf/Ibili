@@ -162,6 +162,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     private var dismissalFadeTask: Task<Void, Never>?
     private var audioVolumeRampTask: Task<Void, Never>?
     private var foregroundRecoveryTask: Task<Void, Never>?
+    private var playbackStallTask: Task<Void, Never>?
     private var networkRecoveryPending = false
     private var lastAutomaticRecoveryAt: TimeInterval = 0
 
@@ -230,6 +231,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
             dismissalFadeTask?.cancel()
             audioVolumeRampTask?.cancel()
             foregroundRecoveryTask?.cancel()
+            playbackStallTask?.cancel()
             loadingPresentation.stop()
             networkPathSubscription = nil
             stalledPlaybackSubscription = nil
@@ -2245,6 +2247,8 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
     /// generation guard ensures stale loads (rapid quality switches /
     /// dismissals) cannot resurrect a closed player.
     private func observeItemStatus(_ item: AVPlayerItem, generation: UInt64) {
+        playbackStallTask?.cancel()
+        playbackStallTask = nil
         stalledPlaybackSubscription = NotificationCenter.default.publisher(
             for: AVPlayerItem.playbackStalledNotification, object: item
         )
@@ -2254,7 +2258,7 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                 guard let self, let item, self.player?.currentItem === item,
                       self.isVideoReady, !self.isClosing else { return }
                 MediaNetwork.shared.notePlaybackStall()
-                self.requestNetworkPathRecovery(trigger: "playback-stalled")
+                self.scheduleStallRecovery(for: item, generation: generation)
             }
         }
         itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, change in
@@ -2362,6 +2366,36 @@ final class PlayerViewModel: ObservableObject, PlayerSystemMediaSessionOwner {
                     break
                 }
             }
+        }
+    }
+
+    /// AVPlayer can report a short stall while an in-flight range is still
+    /// making progress. Reissuing the play command on the same item gives the
+    /// native renderer a chance to consume that buffer without discarding the
+    /// decoder and proxy. A source rebuild is reserved for a sustained wait.
+    private func scheduleStallRecovery(for item: AVPlayerItem, generation: UInt64) {
+        guard behaviorState.intent == .play, let player, player.currentItem === item else { return }
+        playbackStallTask?.cancel()
+        playbackStallTask = Task { @MainActor [weak self, weak player, weak item] in
+            guard let self, let player, let item else { return }
+            defer { if self.playbackStallTask != nil { self.playbackStallTask = nil } }
+            do { try await Task.sleep(for: .milliseconds(250)) }
+            catch { return }
+            guard !Task.isCancelled, !self.isClosing, self.loadGeneration == generation,
+                  self.player === player, player.currentItem === item,
+                  self.behaviorState.intent == .play, self.isVideoReady else { return }
+            guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+            self.endTemporarySpeedBoost(on: player)
+            player.playImmediately(atRate: max(0.1, self.desiredPlaybackRate))
+            for delay in [500, 900, 1_300] {
+                do { try await Task.sleep(for: .milliseconds(delay)) }
+                catch { return }
+                guard !Task.isCancelled, !self.isClosing, self.loadGeneration == generation,
+                      self.player === player, player.currentItem === item,
+                      self.behaviorState.intent == .play else { return }
+                if player.timeControlStatus == .playing { return }
+            }
+            self.requestNetworkPathRecovery(trigger: "playback-stalled")
         }
     }
 
