@@ -8,6 +8,7 @@ actor HLSProxyListener {
     private var listener: NWListener?
     private var listenerID: UUID?
     private var readyPort: UInt16?
+    private var lastBoundPort: NWEndpoint.Port?
     private var readiness: CheckedContinuation<UInt16, Error>?
     private var deadline: Task<Void, Never>?
     private var startup: (id: UUID, task: Task<UInt16, Error>)?
@@ -19,7 +20,20 @@ actor HLSProxyListener {
         let id = UUID()
         let task = Task {
             if await isHealthy(), let readyPort { return readyPort }
-            return try await start(onConnection: onConnection)
+            // Every playlist URL embeds this port. Rebinding it after suspension
+            // keeps existing items, their buffers and their segment URLs usable.
+            if let lastBoundPort {
+                do {
+                    return try await start(on: lastBoundPort, onConnection: onConnection)
+                } catch NWError.posix(.EADDRINUSE) {
+                    // cancel() releases the socket asynchronously on the listener queue.
+                    try await Task.sleep(for: .milliseconds(100))
+                    if let port = try? await start(on: lastBoundPort, onConnection: onConnection) { return port }
+                } catch {
+                    // Try a fresh port below. The engine will replace stale playlist URLs.
+                }
+            }
+            return try await start(on: .any, onConnection: onConnection)
         }
         startup = (id, task)
         defer { if startup?.id == id { startup = nil } }
@@ -34,9 +48,9 @@ actor HLSProxyListener {
         return healthy
     }
 
-    private func start(onConnection: @escaping @Sendable (NWConnection) -> Void) async throws -> UInt16 {
+    private func start(on port: NWEndpoint.Port, onConnection: @escaping @Sendable (NWConnection) -> Void) async throws -> UInt16 {
         invalidate()
-        let candidate = try NWListener(using: .tcp, on: .any)
+        let candidate = try NWListener(using: .tcp, on: port)
         let id = UUID()
         listener = candidate
         listenerID = id
@@ -62,6 +76,7 @@ actor HLSProxyListener {
         case .ready:
             guard let port else { return }
             readyPort = port
+            lastBoundPort = NWEndpoint.Port(rawValue: port)
             deadline?.cancel()
             deadline = nil
             let continuation = readiness
@@ -80,7 +95,7 @@ actor HLSProxyListener {
         invalidate(error: URLError(.timedOut))
     }
 
-    private func invalidate(error: Error = URLError(.networkConnectionLost)) {
+    func invalidate(error: Error = URLError(.networkConnectionLost)) {
         let stale = listener
         listener = nil
         listenerID = nil
@@ -107,7 +122,7 @@ actor HLSProxyListener {
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready: finish(true)
-                case .failed, .waiting, .cancelled: finish(false)
+                case .failed, .cancelled: finish(false)
                 default: break
                 }
             }

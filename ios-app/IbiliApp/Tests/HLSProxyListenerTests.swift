@@ -18,6 +18,16 @@ final class HLSProxyListenerTests: XCTestCase {
         XCTAssertEqual(reused, secondPort)
     }
 
+    func testSuspendedListenerRestoresOriginalPlaylistPort() async throws {
+        let listener = HLSProxyListener()
+        let original = try await listener.port { $0.cancel() }
+        await listener.invalidate()
+        let restored = try await listener.port { $0.cancel() }
+        XCTAssertEqual(restored, original)
+        let healthy = await listener.isHealthy()
+        XCTAssertTrue(healthy)
+    }
+
     func testVirtualSegmentStreamsMultipleChunksAndResumesRelativeToSegment() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let proxy = LocalHLSProxy.shared
@@ -42,8 +52,20 @@ final class HLSProxyListenerTests: XCTestCase {
             videoFrameRateHint: nil, videoRangeHint: nil, danmaku: CastDanmakuTrack(blockLevel: 0) { _ in
                 [DanmakuItemDTO(timeSec: 1, mode: 1, color: 0, fontSize: 25, text: "电视弹幕")]
             })
-        let master = try await proxy.register(token: token, source: source)
-        let session = URLSession(configuration: .ephemeral)
+        let published = try await proxy.register(token: token, source: source)
+        let host = try XCTUnwrap(published.host)
+        let port = try XCTUnwrap(published.port)
+        let available = await proxy.ensurePlaybackAvailable(host: host, port: port, token: token)
+        XCTAssertTrue(available)
+        let wrongPort = await proxy.ensurePlaybackAvailable(host: host, port: port + 1, token: token)
+        XCTAssertFalse(wrongPort)
+        // Exercise the HTTP server independently of the host's LAN/VPN routing.
+        var components = try XCTUnwrap(URLComponents(url: published, resolvingAgainstBaseURL: false))
+        components.host = "127.0.0.1"
+        let master = try XCTUnwrap(components.url)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 5
+        let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         let (playlist, _) = try await session.data(from: master.deletingLastPathComponent().appendingPathComponent("video.m3u8"))
         let segment = try XCTUnwrap(String(decoding: playlist, as: UTF8.self).split(separator: "\n").first { $0.hasPrefix("video/") })
@@ -97,6 +119,8 @@ final class HLSProxyListenerTests: XCTestCase {
         let (_, manifest) = try await session.data(for: request)
         XCTAssertEqual(manifest.expectedContentLength, Int64(playlist.count))
         proxy.unregister(token: token)
+        let expiredSource = await proxy.ensurePlaybackAvailable(host: host, port: port, token: token)
+        XCTAssertFalse(expiredSource)
         let (_, expired) = try await session.data(for: request)
         XCTAssertEqual((expired as? HTTPURLResponse)?.statusCode, 410)
     }

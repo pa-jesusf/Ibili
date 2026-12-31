@@ -247,23 +247,22 @@ final class LocalHLSProxy: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock<State>(initialState: State())
 
     private struct State {
-        var port: UInt16 = 0
         var sources: [String: RuntimeSource] = [:]
     }
 
-    /// Whether the local proxy is still serving requests. The Player
-    /// view checks this when it returns to foreground so it can rebuild
-    /// the AVPlayer item against a freshly-bound port.
-    func isHealthy() async -> Bool { await listenerController.isHealthy() }
-
-    var currentPort: UInt16 { state.withLock { $0.port } }
-
-    func canServePlayback(host: String, port: Int) -> Bool {
-        port == Int(currentPort) && (host == "127.0.0.1" || Self.playbackHostCandidates().contains { $0.address == host })
+    private func servingPort() async throws -> UInt16 {
+        try await listenerController.port { [weak self] connection in
+            self?.handleConnection(connection)
+        }
     }
 
-    // The listener survives background audio playback; health checks on resume
-    // are asynchronous and serialized by HLSProxyListener.
+    func ensurePlaybackAvailable(host: String, port: Int, token: String) async -> Bool {
+        guard host == "127.0.0.1" || Self.playbackHostCandidates().contains(where: { $0.address == host }),
+              lookupSource(token: token) != nil,
+              let activePort = try? await servingPort(), Int(activePort) == port else { return false }
+        return lookupSource(token: token) != nil
+    }
+
     private init() {}
 
     // MARK: - Public API
@@ -273,16 +272,10 @@ final class LocalHLSProxy: @unchecked Sendable {
     /// available so AirPlay receivers can fetch the same proxy playlist.
     /// Idempotent: re-registering the same `token` overwrites the prior entry.
     func register(token: String, source: Source) async throws -> URL {
-        let readyPort = try await listenerController.port { [weak self] connection in
-            self?.handleConnection(connection)
-        }
+        let port = try await servingPort()
         try Task.checkCancellation()
         let runtime = RuntimeSource(source: source)
-        let port = readyPort
-        let replaced = state.withLock { s -> RuntimeSource? in
-            s.port = readyPort
-            return s.sources.updateValue(runtime, forKey: token)
-        }
+        let replaced = state.withLock { $0.sources.updateValue(runtime, forKey: token) }
         replaced?.close()
         let playbackHost = Self.playbackHost(for: source)
         runtime.video.start(head: source.videoHeadCache)

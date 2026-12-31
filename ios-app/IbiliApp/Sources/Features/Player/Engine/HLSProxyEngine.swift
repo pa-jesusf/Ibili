@@ -138,14 +138,14 @@ final class HLSProxyEngine: PlaybackEngine {
         liveTokens.removeAll()
     }
 
-    /// A healthy listener can still serve an item whose original port or
+    /// A healthy listener is insufficient if an item’s original port or
     /// Wi-Fi address is no longer usable after a network change.
     func isAlive(for item: AVPlayerItem) async -> Bool {
         guard let url = (item.asset as? AVURLAsset)?.url else { return true }
         guard url.path.hasPrefix("/play/"), url.path.hasSuffix("/master.m3u8"),
               let port = url.port, let host = url.host else { return true }
-        guard await LocalHLSProxy.shared.isHealthy() else { return false }
-        return LocalHLSProxy.shared.canServePlayback(host: host, port: port)
+        let token = url.deletingLastPathComponent().lastPathComponent
+        return await LocalHLSProxy.shared.ensurePlaybackAvailable(host: host, port: port, token: token)
     }
 
     // MARK: - Helpers
