@@ -10,7 +10,7 @@ final class PerformanceRequestTests: XCTestCase {
             if method == "feed.home" {
                 entered.fulfill()
                 guard gate.wait(timeout: .now() + 3) == .success else { throw URLError(.timedOut) }
-                return #"{"ok":true,"data":{"items":[],"has_more":false,"next_idx":0}}"#
+                return #"{"ok":true,"data":{"items":[],"has_more":false,"next_idx":0,"source":"web"}}"#
             }
             return #"{"ok":true,"data":{"logged_in":false,"mid":0,"expires_at_secs":0}}"#
         }

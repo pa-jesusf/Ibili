@@ -67,7 +67,7 @@ final class SponsorBlockTests: XCTestCase {
                 return #"{"ok":true,"data":{"segments":[],"full_label":null}}"#
             case "feed.home":
                 independent.fulfill()
-                return #"{"ok":true,"data":{"items":[],"has_more":false,"next_idx":0}}"#
+                return #"{"ok":true,"data":{"items":[],"has_more":false,"next_idx":0,"source":"web"}}"#
             case "interaction.dislike":
                 independent.fulfill()
                 return #"{"ok":true,"data":{}}"#

@@ -32,6 +32,7 @@ xcrun swiftc -swift-version 5 -enable-testing -emit-library -emit-module -module
     "$SOURCES/Features/Offline/OfflineMediaDownloader.swift" "$SOURCES/Features/Offline/OfflineTransferPolicy.swift" \
     "$SOURCES/Features/Player/Proxy/MediaTransfer.swift" "$SOURCES/Features/Player/Proxy/ProxyURLLoader.swift" \
     "$SOURCES/Features/Player/Proxy/ISOBMFFParser.swift" "$SOURCES/Features/Player/Proxy/HLSPlaylistBuilder.swift" \
+    "$SOURCES/Features/Player/Proxy/CastDanmaku.swift" \
     "$SOURCES/Features/Player/Proxy/LocalHLSProxy.swift" \
     "$SOURCES/Features/Player/Proxy/HLSProxyListener.swift" tools/performance-host/AppLog.swift \
     "$SOURCES/Features/Player/Runtime/PlayerSessionBehavior.swift" \
