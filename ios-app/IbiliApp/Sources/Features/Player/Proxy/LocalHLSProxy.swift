@@ -16,7 +16,7 @@ import Darwin
 /// requests automatically retry the next CDN candidate, so playback
 /// self-heals across host outages mid-stream.
 final class LocalHLSProxy: @unchecked Sendable {
-    static let shared = LocalHLSProxy()
+    static let shared = LocalHLSProxy(listener: HLSProxyListener())
     private static let maxDiagnosticsExports = 5
 
     struct Source {
@@ -240,7 +240,7 @@ final class LocalHLSProxy: @unchecked Sendable {
     }
 
     private let queue = DispatchQueue(label: "ibili.hls.proxy", qos: .userInitiated)
-    private let listenerController = HLSProxyListener()
+    private let listenerController: HLSProxyListener
     /// All mutable state lives behind this lock. `OSAllocatedUnfairLock` is
     /// async-safe (unlike `NSLock`), which matters because the connection
     /// dispatcher is `async`.
@@ -263,7 +263,9 @@ final class LocalHLSProxy: @unchecked Sendable {
         return lookupSource(token: token) != nil
     }
 
-    private init() {}
+    init(listener: HLSProxyListener) {
+        listenerController = listener
+    }
 
     // MARK: - Public API
 

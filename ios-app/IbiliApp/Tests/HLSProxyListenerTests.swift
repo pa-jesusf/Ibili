@@ -30,7 +30,8 @@ final class HLSProxyListenerTests: XCTestCase {
 
     func testVirtualSegmentStreamsMultipleChunksAndResumesRelativeToSegment() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let proxy = LocalHLSProxy.shared
+        let listener = HLSProxyListener()
+        let proxy = LocalHLSProxy(listener: listener)
         let token = UUID().uuidString
         defer {
             proxy.unregister(token: token)
@@ -85,7 +86,14 @@ final class HLSProxyListenerTests: XCTestCase {
         let (_, missing) = try await session.data(from: base.appendingPathComponent("video/1.m4s"))
         XCTAssertEqual((missing as? HTTPURLResponse)?.statusCode, 404)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
-        let (full, response) = try await session.data(for: request)
+        // Suspend after fetching the playlist, then use the original segment
+        // URL without registering a new token or rebuilding the manifest.
+        await listener.invalidate()
+        let recovered = await proxy.ensurePlaybackAvailable(host: host, port: port, token: token)
+        XCTAssertTrue(recovered)
+        let resumedSession = URLSession(configuration: configuration)
+        defer { resumedSession.invalidateAndCancel() }
+        let (full, response) = try await resumedSession.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertEqual(full, body.dropFirst(1024))
         XCTAssertEqual(response.mimeType, "video/mp4")
