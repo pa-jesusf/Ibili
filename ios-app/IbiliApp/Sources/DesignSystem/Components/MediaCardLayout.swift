@@ -1,20 +1,32 @@
 import CoreGraphics
 
+/// Keep sampled aspect ratios and playback placement tied to the same
+/// response, including automatic recommendations that fall back to the web.
+enum MediaCardCoverStyle: Hashable {
+    case standard, wideFeed, appRecommendation, searchArticle
+
+    static func home(responseSource: String?) -> Self {
+        responseSource == "app" ? .appRecommendation : .wideFeed
+    }
+
+    var aspectRatio: CGFloat {
+        switch self {
+        case .standard, .wideFeed: return 16 / 9
+        case .appRecommendation: return 4 / 3
+        case .searchArticle: return 3.4
+        }
+    }
+}
+
 /// Shared by the collection layout, card views and split transitions.
-/// Moving playback stats onto the cover never changes the cover crop.
 struct MediaCardLayout {
-    static let coverAspectRatio: CGFloat = 16 / 9
-    /// Median from sampled `/x/v2/feed/index` App recommendation covers.
-    static let appRecommendationCoverAspectRatio: CGFloat = 4 / 3
-    /// Median from sampled search article covers across two keywords.
-    static let searchArticleCoverAspectRatio: CGFloat = 3.4
     /// Dynamic article covers vary widely. A square frame matches the sample
     /// median while `.fit` keeps the complete source image visible.
     static let dynamicArticleThumbnailAspectRatio: CGFloat = 1
     let width: CGFloat
     let showsAuthor: Bool
     let showsMetadata: Bool
-    var coverAspectRatio = MediaCardLayout.coverAspectRatio
+    var coverStyle: MediaCardCoverStyle = .standard
     var showsDuration = false
     var showsOverflowMenu = true
     var showsCover = true
@@ -23,12 +35,11 @@ struct MediaCardLayout {
     var showsPubdate = false
     var showsStatWithPubdate = false
     var compactMetadataLines = 2
-    var playbackOnCover = false
 
     // Very narrow multi-column cards still need stacked captions for long
     // durations and play counts. Keep their existing below-cover layout.
     var overlaysPlayback: Bool {
-        playbackOnCover && showsCover && (showsMetadata || showsDuration) && width >= 140
+        coverStyle == .appRecommendation && showsCover && (showsMetadata || showsDuration) && width >= 140
     }
     private var playbackCenterY: CGFloat { coverHeight - 15 }
     var metadataLines: Int { !overlaysPlayback && width < 150 ? compactMetadataLines : 1 }
@@ -56,7 +67,7 @@ struct MediaCardLayout {
     private var metadataHeight: CGFloat { max(16, CGFloat(metadataLines) * 14) }
 
     // Rounding the height before aspect-fit adds a letterbox seam at the edge.
-    var coverHeight: CGFloat { showsCover ? width / coverAspectRatio : 0 }
+    var coverHeight: CGFloat { showsCover ? width / coverStyle.aspectRatio : 0 }
     var horizontalInset: CGFloat { width < 220 ? 10 : 14 }
     var cornerRadius: CGFloat { width < 150 ? 12 : 16 }
     var titleFontSize: CGFloat { width < 150 ? 14 : 15 }
@@ -66,9 +77,14 @@ struct MediaCardLayout {
     var height: CGFloat { coverHeight + infoHeight }
     var coverFrame: CGRect { CGRect(x: 0, y: 0, width: width, height: coverHeight) }
     var coverTransitionFrame: CGRect {
-        let transitionHeight = overlaysPlayback
-            ? min(44, coverHeight * 0.5)
-            : (showsCover ? width * ExtendedCoverBackdrop.transitionAspectRatio : 0)
+        let transitionHeight: CGFloat
+        if !showsCover || coverStyle == .wideFeed {
+            transitionHeight = 0
+        } else if overlaysPlayback {
+            transitionHeight = min(44, coverHeight * 0.5)
+        } else {
+            transitionHeight = width * ExtendedCoverBackdrop.transitionAspectRatio
+        }
         return CGRect(x: 0, y: coverHeight - transitionHeight, width: width, height: transitionHeight)
     }
 

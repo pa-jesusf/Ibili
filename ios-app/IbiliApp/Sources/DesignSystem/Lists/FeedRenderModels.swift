@@ -100,7 +100,7 @@ struct MediaCardRenderModel: Hashable, Identifiable {
                   durationSec: 0, play: item.view, danmaku: item.reply, like: item.like, pubdate: item.pubTime,
                   imageQuality: imageQuality,
                   meta: .init(showPlay: false, showDuration: false, showPubdate: false, showAuthor: false,
-                              stat: .none, coverAspectRatio: MediaCardLayout.searchArticleCoverAspectRatio),
+                              stat: .none, coverStyle: .searchArticle),
                   articleInfo: .init(description: item.desc, categoryName: item.categoryName))
     }
 

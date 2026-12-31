@@ -166,13 +166,7 @@ private struct HomeFeedPage: View {
     }
 
     private var cardMeta: FeedCardMetaConfig {
-        var config = settings.homeCardMeta
-        if vm.section != .recommend {
-            config.coverAspectRatio = MediaCardLayout.coverAspectRatio
-        } else if let source = vm.recommendFeedSource {
-            config.coverAspectRatio = HomeRecommendSource.cardCoverAspectRatio(forResponseSource: source)
-        }
-        return config
+        settings.homeCardMeta(responseSource: vm.section == .recommend ? vm.recommendFeedSource : nil)
     }
 
     private func homeErrorState(_ message: String) -> some View {
@@ -516,7 +510,7 @@ private struct HomeLiveFeedPage: View {
     private func prefetchLiveCovers(_ items: [LiveFeedItemDTO], cardWidth: CGFloat) {
         CoverImagePrefetcher.shared.prefetch(
             items.map { LiveFeedCoverPresentation.url(for: $0) },
-            targetPointSize: CGSize(width: cardWidth, height: cardWidth / MediaCardLayout.coverAspectRatio),
+            targetPointSize: CGSize(width: cardWidth, height: cardWidth / MediaCardCoverStyle.standard.aspectRatio),
             quality: settings.resolvedImageQuality()
         )
     }

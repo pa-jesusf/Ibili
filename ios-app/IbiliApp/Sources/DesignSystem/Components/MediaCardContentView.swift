@@ -200,10 +200,10 @@ final class MediaCardContentView: UIView {
     static func preferredHeight(width: CGFloat, meta: FeedCardMetaConfig) -> CGFloat {
         MediaCardLayout(width: width, showsAuthor: meta.showAuthor,
                         showsMetadata: meta.showPlay || (!meta.statOnPublicationRow && meta.stat != .none),
-                        coverAspectRatio: meta.coverAspectRatio, showsDuration: meta.showDuration,
+                        coverStyle: meta.coverStyle, showsDuration: meta.showDuration,
                         showsPubdate: meta.showPubdate,
                         showsStatWithPubdate: meta.statOnPublicationRow && meta.stat != .none,
-                        compactMetadataLines: metadataLines(meta), playbackOnCover: meta.playbackOnCover).height
+                        compactMetadataLines: metadataLines(meta)).height
     }
 
     static func preferredHeight(width: CGFloat, model: MediaCardRenderModel) -> CGFloat {
@@ -213,15 +213,14 @@ final class MediaCardContentView: UIView {
     private static func layout(width: CGFloat, model: MediaCardRenderModel) -> MediaCardLayout {
         MediaCardLayout(width: width, showsAuthor: model.meta.showAuthor,
                         showsMetadata: model.liveInfo != nil || showsMetadata(model),
-                        coverAspectRatio: model.meta.coverAspectRatio, showsDuration: model.meta.showDuration,
+                        coverStyle: model.meta.coverStyle, showsDuration: model.meta.showDuration,
                         showsOverflowMenu: model.liveInfo == nil && model.articleInfo == nil,
                         showsCover: model.articleInfo == nil || !model.cover.isEmpty,
                         showsSummary: model.articleInfo?.description.isEmpty == false,
                         showsSecondaryMetadata: model.articleInfo != nil,
                         showsPubdate: model.articleInfo == nil && model.meta.showPubdate,
                         showsStatWithPubdate: model.meta.statOnPublicationRow && model.meta.stat != .none,
-                        compactMetadataLines: model.articleInfo != nil ? 3 : metadataLines(model.meta),
-                        playbackOnCover: model.meta.playbackOnCover)
+                        compactMetadataLines: model.articleInfo != nil ? 3 : metadataLines(model.meta))
     }
 
     private static func metadataLines(_ meta: FeedCardMetaConfig) -> Int {
@@ -340,7 +339,7 @@ final class MediaCardContentView: UIView {
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         panelColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         let configuration = layout.backdropConfiguration(red: red, green: green, blue: blue)
-        let targetSize = CGSize(width: targetWidth, height: targetWidth / model.meta.coverAspectRatio)
+        let targetSize = CGSize(width: targetWidth, height: targetWidth / model.meta.coverStyle.aspectRatio)
         let resolved = BiliImageURL.resized(rawURL, pointSize: targetSize, quality: quality)
         guard !resolved.isEmpty, let url = URL(string: resolved) else {
             imageTask?.cancel()

@@ -26,54 +26,85 @@ final class HomeCardPresentationTests: XCTestCase {
         }
     }
 
-    func testHomePlaybackOverlayKeepsBothCoverRatiosAndRemovesTheStatsRow() {
+    func testAppPlaybackOverlayPreservesTheCoverAndRemovesTheStatsRow() {
         for width: CGFloat in [140, 150, 177, 199, 241, 366] {
-            for ratio in [MediaCardLayout.appRecommendationCoverAspectRatio, MediaCardLayout.coverAspectRatio] {
-                for author in [false, true] {
-                    let layout = MediaCardLayout(width: width, showsAuthor: author, showsMetadata: true,
-                                                 coverAspectRatio: ratio, showsDuration: true, playbackOnCover: true)
-                    XCTAssertEqual(layout.coverFrame.height, width / ratio)
-                    XCTAssertEqual(layout.metadataLines, 1)
-                    XCTAssertEqual(layout.metadataFrame.midY, layout.durationY + 11)
-                    XCTAssertTrue(layout.coverTransitionFrame.contains(layout.metadataFrame))
-                    XCTAssertGreaterThanOrEqual(layout.durationY, layout.coverTransitionFrame.minY)
-                    XCTAssertLessThan(layout.durationY + 22, layout.coverFrame.maxY)
-                    XCTAssertGreaterThan(layout.titleFrame.minY, layout.coverFrame.maxY)
-                    XCTAssertEqual(layout.titleFrame.height, 40)
-                    XCTAssertEqual(layout.infoHeight, author ? 78 : 54)
-                    if author {
-                        XCTAssertEqual(layout.authorFrame.maxY, layout.height - 12)
-                    } else {
-                        XCTAssertLessThanOrEqual(layout.titleFrame.maxX, width - 36)
-                    }
-                    let hidden = MediaCardLayout(width: width, showsAuthor: author, showsMetadata: false,
-                                                 coverAspectRatio: ratio, playbackOnCover: true)
-                    XCTAssertEqual(layout.height, hidden.height)
-                    XCTAssertFalse(hidden.overlaysPlayback)
-                    XCTAssertLessThan(hidden.coverTransitionFrame.height, layout.coverTransitionFrame.height)
+            for author in [false, true] {
+                let layout = MediaCardLayout(width: width, showsAuthor: author, showsMetadata: true,
+                                             coverStyle: .home(responseSource: "app"), showsDuration: true)
+                XCTAssertEqual(layout.coverFrame.height, width * 3 / 4)
+                XCTAssertEqual(layout.metadataLines, 1)
+                XCTAssertEqual(layout.metadataFrame.midY, layout.durationY + 11)
+                XCTAssertTrue(layout.coverTransitionFrame.contains(layout.metadataFrame))
+                XCTAssertGreaterThanOrEqual(layout.durationY, layout.coverTransitionFrame.minY)
+                XCTAssertLessThan(layout.durationY + 22, layout.coverFrame.maxY)
+                XCTAssertGreaterThan(layout.titleFrame.minY, layout.coverFrame.maxY)
+                XCTAssertEqual(layout.titleFrame.height, 40)
+                XCTAssertEqual(layout.infoHeight, author ? 78 : 54)
+                if author {
+                    XCTAssertEqual(layout.authorFrame.maxY, layout.height - 12)
+                } else {
+                    XCTAssertLessThanOrEqual(layout.titleFrame.maxX, width - 36)
                 }
+                let hidden = MediaCardLayout(width: width, showsAuthor: author, showsMetadata: false,
+                                             coverStyle: .appRecommendation)
+                XCTAssertEqual(layout.height, hidden.height)
+                XCTAssertFalse(hidden.overlaysPlayback)
+                XCTAssertLessThan(hidden.coverTransitionFrame.height, layout.coverTransitionFrame.height)
             }
         }
         let narrow = MediaCardLayout(width: 108, showsAuthor: true, showsMetadata: true,
-                                     showsDuration: true, playbackOnCover: true)
+                                     coverStyle: .appRecommendation, showsDuration: true)
         XCTAssertFalse(narrow.overlaysPlayback)
         XCTAssertTrue(narrow.durationUsesSeparateLine)
         XCTAssertLessThan(narrow.metadataFrame.maxY, narrow.durationY)
+    }
+
+    func testWideFeedKeepsCoverClearAndBlursOnlyTheExtension() throws {
+        let source = try stripedCover()
+        for response in ["web", "desktop", nil, "unknown"] {
+            XCTAssertEqual(MediaCardCoverStyle.home(responseSource: response), .wideFeed)
+        }
+        for width: CGFloat in [108, 140, 177, 199, 241, 366] {
+            let layout = MediaCardLayout(width: width, showsAuthor: true, showsMetadata: true,
+                                         coverStyle: .wideFeed, showsDuration: true)
+            XCTAssertFalse(layout.overlaysPlayback)
+            XCTAssertEqual(layout.coverFrame.height, width * 9 / 16)
+            XCTAssertEqual(layout.extendedBackdropFrame, layout.backdropFrame)
+            XCTAssertGreaterThan(layout.metadataFrame.minY, layout.titleFrame.maxY)
+            XCTAssertGreaterThan(layout.durationY, layout.titleFrame.maxY)
+            let config = layout.backdropConfiguration(red: 0, green: 0, blue: 0)
+            XCTAssertEqual(config.transitionRatio, 0)
+            let extensionImage = try XCTUnwrap(ExtendedCoverBackdrop.render(source, configuration: config))
+            func contrast(at y: Int) throws -> Int {
+                let first = try rgbaPixel(extensionImage, x: 48, y: y)
+                let second = try rgbaPixel(extensionImage, x: 67, y: y)
+                XCTAssertEqual(first[3], 255)
+                XCTAssertEqual(second[3], 255)
+                return abs(Int(first[0]) - Int(second[0]))
+            }
+            XCTAssertGreaterThan(try contrast(at: 0), 200)
+            XCTAssertLessThan(try contrast(at: extensionImage.height - 1), 16)
+        }
     }
 
     func testPlaybackTextContrastAcrossCoverSizesAndThemes() throws {
         let white = try solidCover(value: 255)
         let black = try solidCover(value: 0)
         for width: CGFloat in [140, 177, 199, 241, 366, 768] {
-            for ratio in [MediaCardLayout.appRecommendationCoverAspectRatio, MediaCardLayout.coverAspectRatio] {
+            for style in [MediaCardCoverStyle.appRecommendation, .wideFeed] {
                 let layout = MediaCardLayout(width: width, showsAuthor: true, showsMetadata: true,
-                                             coverAspectRatio: ratio, showsDuration: true, playbackOnCover: true)
+                                             coverStyle: style, showsDuration: true)
                 let dark = try XCTUnwrap(ExtendedCoverBackdrop.render(white,
                     configuration: layout.backdropConfiguration(red: 0, green: 0, blue: 0)))
                 let light = try XCTUnwrap(ExtendedCoverBackdrop.render(black,
                     configuration: layout.backdropConfiguration(red: 0.973, green: 0.976, blue: 0.984)))
                 let scale = CGFloat(dark.height) / layout.extendedBackdropFrame.height
-                XCTAssertLessThanOrEqual(try rgbaPixel(dark, x: 10, y: 0)[3], 8)
+                let edgeAlpha = try rgbaPixel(dark, x: 10, y: 0)[3]
+                if style == .wideFeed {
+                    XCTAssertEqual(edgeAlpha, 255)
+                } else {
+                    XCTAssertLessThanOrEqual(edgeAlpha, 8)
+                }
                 for position in [layout.metadataFrame.minY, layout.metadataFrame.midY, layout.titleFrame.minY + 4] {
                     let y = Int(ceil((position - layout.extendedBackdropFrame.minY) * scale))
                     let darkLuminance = try relativeLuminance(dark, x: dark.width / 2, y: y)
@@ -130,7 +161,7 @@ final class HomeCardPresentationTests: XCTestCase {
     func testHomeCoverPreservesFineDetailBehindPlaybackText() throws {
         let source = try stripedCover()
         let layout = MediaCardLayout(width: 199, showsAuthor: true, showsMetadata: true,
-                                     coverAspectRatio: 4 / 3, showsDuration: true, playbackOnCover: true)
+                                     coverStyle: .appRecommendation, showsDuration: true)
         let result = try XCTUnwrap(ExtendedCoverBackdrop.render(source,
             configuration: layout.backdropConfiguration(red: 0, green: 0, blue: 0)))
         func contrast(at position: CGFloat) throws -> Int {

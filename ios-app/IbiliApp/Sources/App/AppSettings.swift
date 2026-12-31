@@ -99,13 +99,6 @@ enum HomeRecommendSource: String, CaseIterable, Identifiable, Sendable {
         case .desktop: return "使用哔哩哔哩桌面客户端的推荐参数。"
         }
     }
-
-    /// The App endpoint mainly returns 4:3 covers. Web and desktop endpoints
-    /// mainly return 16:9 covers. Resolve this from the response source because
-    /// `auto` may use any of those endpoints.
-    static func cardCoverAspectRatio(forResponseSource source: String) -> CGFloat {
-        source == "app" ? MediaCardLayout.appRecommendationCoverAspectRatio : MediaCardLayout.coverAspectRatio
-    }
 }
 
 /// CDN selection for Bilibili media URLs. Names mirror upstream PiliPlus's
@@ -199,8 +192,7 @@ struct FeedCardMetaConfig: Equatable, Hashable {
     var showAuthor: Bool
     var stat: FeedCardStat
     var statOnPublicationRow = false
-    var playbackOnCover = false
-    var coverAspectRatio: CGFloat = 16.0 / 9.0
+    var coverStyle: MediaCardCoverStyle = .standard
 
     static let standard = FeedCardMetaConfig(
         showPlay: true,
@@ -395,7 +387,7 @@ final class AppSettings: ObservableObject {
         }
     }
 
-    var homeCardMeta: FeedCardMetaConfig {
+    func homeCardMeta(responseSource: String?) -> FeedCardMetaConfig {
         // Home recommendation feed never carries a like count and
         // rarely carries a pubdate, so we hard-disable both slots
         // regardless of the user's stored preference — keeps every
@@ -406,8 +398,7 @@ final class AppSettings: ObservableObject {
             showPubdate: false,
             showAuthor: homeShowAuthor,
             stat: .none,
-            playbackOnCover: true,
-            coverAspectRatio: MediaCardLayout.coverAspectRatio
+            coverStyle: .home(responseSource: responseSource)
         )
     }
 

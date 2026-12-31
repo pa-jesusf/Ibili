@@ -35,11 +35,10 @@ final class HomeFeedGridLayoutTests: XCTestCase {
 
     @MainActor
     func testThreeAppRecommendationRowsFitAboveTabBar() {
-        var meta = AppSettings.shared.homeCardMeta
+        var meta = AppSettings.shared.homeCardMeta(responseSource: "app")
         meta.showAuthor = true
         meta.showPlay = true
         meta.showDuration = true
-        meta.coverAspectRatio = HomeRecommendSource.cardCoverAspectRatio(forResponseSource: "app")
         // The reference crop has 1,368 usable pixels from the first cover to
         // the tab bar, with a 368-pixel-wide card in a two-column grid.
         let grid = HomeFeedGridLayoutMetrics(containerWidth: 434, columns: 2, meta: meta)
@@ -56,11 +55,10 @@ final class HomeFeedGridLayoutTests: XCTestCase {
         for width: CGFloat in [140, 177, 199, 241, 110] {
             for author in [false, true] {
                 for (play, duration) in [(true, true), (true, false), (false, true), (false, false)] {
-                    var meta = AppSettings.shared.homeCardMeta
+                    var meta = AppSettings.shared.homeCardMeta(responseSource: "app")
                     meta.showAuthor = author
                     meta.showPlay = play
                     meta.showDuration = duration
-                    meta.coverAspectRatio = HomeRecommendSource.cardCoverAspectRatio(forResponseSource: "app")
                     let model = MediaCardRenderModel(feed: item, imageQuality: nil, meta: meta)
                     let height = HomeFeedCardCell.preferredHeight(width: width, meta: meta)
                     XCTAssertEqual(height, MediaCardContentView.preferredHeight(width: width, model: model))
@@ -81,7 +79,38 @@ final class HomeFeedGridLayoutTests: XCTestCase {
                 }
             }
         }
-        XCTAssertFalse(AppSettings.shared.searchCardMeta.playbackOnCover)
+        XCTAssertEqual(AppSettings.shared.searchCardMeta.coverStyle, .standard)
+    }
+
+    @MainActor
+    func testReusedRecommendationCardMovesAllLabelsOffWideCovers() throws {
+        let item = try JSONDecoder().decode(FeedItemDTO.self, from: Data(#"{"aid":1,"title":"标题","duration_sec":3723,"play":1074000}"#.utf8))
+        let cell = HomeFeedCardCell(frame: .zero)
+        let width: CGFloat = 199
+        for source in ["app", "web", "app", "desktop", nil] {
+            var meta = AppSettings.shared.homeCardMeta(responseSource: source)
+            meta.showPlay = true
+            meta.showDuration = true
+            let model = MediaCardRenderModel(feed: item, imageQuality: nil, meta: meta)
+            let height = HomeFeedCardCell.preferredHeight(width: width, meta: meta)
+            XCTAssertEqual(height, MediaCardContentView.preferredHeight(width: width, model: model))
+            cell.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            cell.configure(item: item, model: model, targetWidth: width, menuAction: { _ in })
+            cell.layoutIfNeeded()
+            cell.card.layoutIfNeeded()
+            let images = cell.card.subviews.compactMap { $0 as? UIImageView }
+            let cover = try XCTUnwrap(images.first)
+            let backdrop = try XCTUnwrap(images.dropFirst().first)
+            let labels = cell.card.subviews.compactMap { $0 as? UILabel }.filter { !$0.isHidden }
+            if source == "app" {
+                XCTAssertLessThan(backdrop.frame.minY, cover.frame.maxY)
+                XCTAssertEqual(labels.filter { cover.frame.contains($0.frame) }.count, 2)
+            } else {
+                XCTAssertEqual(cover.frame.height, width * 9 / 16)
+                XCTAssertEqual(backdrop.frame.minY, cover.frame.maxY)
+                XCTAssertTrue(labels.allSatisfy { $0.frame.minY >= cover.frame.maxY })
+            }
+        }
     }
 
     func testFourColumnIPadGridFitsInsideContainer() {

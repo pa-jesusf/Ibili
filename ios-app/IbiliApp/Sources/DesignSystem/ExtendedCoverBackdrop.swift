@@ -258,11 +258,19 @@ enum ExtendedCoverBackdrop {
         dither.inputImage = blurred.cropped(to: bounds)
         dither.intensity = 0.004
         guard let diffused = dither.outputImage else { return nil }
-        let alpha = CIFilter.blendWithMask()
-        alpha.inputImage = diffused
-        alpha.backgroundImage = CIImage(color: .clear)
-        alpha.maskImage = gradient(from: height, to: max(panelHeight, textEdge), amount: 1)
-        guard let output = alpha.outputImage else { return nil }
+        // Wide feed covers end exactly at the join. Their extension starts
+        // opaque, so a zero-length alpha gradient would leave a seam.
+        let output: CIImage
+        if overlap > 0 {
+            let alpha = CIFilter.blendWithMask()
+            alpha.inputImage = diffused
+            alpha.backgroundImage = CIImage(color: .clear)
+            alpha.maskImage = gradient(from: height, to: max(panelHeight, textEdge), amount: 1)
+            guard let feathered = alpha.outputImage else { return nil }
+            output = feathered
+        } else {
+            output = diffused
+        }
         return context.createCGImage(output, from: bounds, format: .RGBA8,
                                      colorSpace: CGColorSpace(name: CGColorSpace.sRGB), deferred: false)
     }
