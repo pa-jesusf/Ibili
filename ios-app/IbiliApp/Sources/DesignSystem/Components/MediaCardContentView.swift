@@ -4,6 +4,7 @@ final class MediaCardContentView: UIView {
     private let coverImageView = UIImageView()
     private let backdropImageView = UIImageView()
     private let durationBadge = MediaCardDurationLabel()
+    private var pendingCoverFade: CAGradientLayer?
     private let titleLabel = UILabel()
     private let authorIcon = UIImageView()
     private let authorLabel = UILabel()
@@ -96,6 +97,7 @@ final class MediaCardContentView: UIView {
         representedBackdrop = nil
         coverImageView.image = nil
         backdropImageView.image = nil
+        pendingCoverFade?.isHidden = true
         menuButton.menu = nil
         model = nil
         configuredWidth = 0
@@ -111,6 +113,12 @@ final class MediaCardContentView: UIView {
         liveBadge.frame = CGRect(x: 8, y: 8, width: 40, height: 20)
         sponsorBadge.frame = CGRect(x: 8, y: 8, width: 66, height: 22)
         backdropImageView.frame = layout.extendedBackdropFrame
+        if let fade = pendingCoverFade {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            fade.frame = layout.coverTransitionFrame
+            CATransaction.commit()
+        }
 
         durationBadge.sizeToFit()
         let durationWidth = min(durationBadge.bounds.width, layout.durationAvailableWidth)
@@ -135,7 +143,7 @@ final class MediaCardContentView: UIView {
         }
 
         if !metaLabel.isHidden {
-            metaLabel.numberOfLines = width < 150 ? layout.compactMetadataLines : 1
+            metaLabel.numberOfLines = layout.metadataLines
             metaLabel.frame = layout.metadataFrame
             if !durationBadge.isHidden, !layout.durationUsesSeparateLine {
                 metaLabel.frame.size.width = max(1, durationBadge.frame.minX - 6 - metaLabel.frame.minX)
@@ -172,12 +180,9 @@ final class MediaCardContentView: UIView {
 
         durationBadge.isHidden = !model.meta.showDuration || model.durationSec <= 0
         durationBadge.text = BiliFormat.duration(model.durationSec)
-        metaLabel.attributedText = Self.metaText(model, font: metaLabel.font, traits: traitCollection, compact: targetWidth < 150)
         metaLabel.isHidden = !Self.showsMetadata(model)
         liveBadge.isHidden = model.liveInfo == nil
         coverImageView.isHidden = model.articleInfo != nil && model.cover.isEmpty
-        publicationMetaLabel.attributedText = Self.metaText(model, font: publicationMetaLabel.font, traits: traitCollection,
-                                                           compact: targetWidth < 150, publicationRow: true)
         publicationMetaLabel.isHidden = publicationMetaLabel.attributedText?.length == 0
         summaryLabel.text = model.articleInfo?.description
         summaryLabel.isHidden = model.articleInfo?.description.isEmpty != false
@@ -198,7 +203,7 @@ final class MediaCardContentView: UIView {
                         coverAspectRatio: meta.coverAspectRatio, showsDuration: meta.showDuration,
                         showsPubdate: meta.showPubdate,
                         showsStatWithPubdate: meta.statOnPublicationRow && meta.stat != .none,
-                        compactMetadataLines: metadataLines(meta)).height
+                        compactMetadataLines: metadataLines(meta), playbackOnCover: meta.playbackOnCover).height
     }
 
     static func preferredHeight(width: CGFloat, model: MediaCardRenderModel) -> CGFloat {
@@ -215,7 +220,8 @@ final class MediaCardContentView: UIView {
                         showsSecondaryMetadata: model.articleInfo != nil,
                         showsPubdate: model.articleInfo == nil && model.meta.showPubdate,
                         showsStatWithPubdate: model.meta.statOnPublicationRow && model.meta.stat != .none,
-                        compactMetadataLines: model.articleInfo != nil ? 3 : metadataLines(model.meta))
+                        compactMetadataLines: model.articleInfo != nil ? 3 : metadataLines(model.meta),
+                        playbackOnCover: model.meta.playbackOnCover)
     }
 
     private static func metadataLines(_ meta: FeedCardMetaConfig) -> Int {
@@ -229,9 +235,10 @@ final class MediaCardContentView: UIView {
     }
 
     private static func metaText(_ model: MediaCardRenderModel, font: UIFont,
-                                 traits: UITraitCollection, compact: Bool, publicationRow: Bool = false) -> NSAttributedString {
+                                 traits: UITraitCollection, compact: Bool, publicationRow: Bool = false,
+                                 ink: UIColor = IbiliTheme.cardMetadataUIColor) -> NSAttributedString {
         let text = NSMutableAttributedString()
-        let color = IbiliTheme.cardMetadataUIColor.resolvedColor(with: traits)
+        let color = ink.resolvedColor(with: traits)
         func append(_ value: String, symbol: String? = nil) {
             if text.length > 0 { text.append(NSAttributedString(string: compact ? "\n" : "  ·  ")) }
             if let symbol {
@@ -269,7 +276,7 @@ final class MediaCardContentView: UIView {
                 append(BiliFormat.compactCount(model.like), symbol: "hand.thumbsup")
             }
         }
-        text.addAttributes([.font: font, .foregroundColor: IbiliTheme.cardMetadataUIColor], range: NSRange(location: 0, length: text.length))
+        text.addAttributes([.font: font, .foregroundColor: ink], range: NSRange(location: 0, length: text.length))
         return text
     }
 
@@ -293,26 +300,51 @@ final class MediaCardContentView: UIView {
         authorLabel.textColor = authorColor
         authorIcon.tintColor = authorColor
         if let model {
+            let layout = Self.layout(width: configuredWidth, model: model)
+            let ink = layout.overlaysPlayback ? UIColor.label : IbiliTheme.cardMetadataUIColor
+            durationBadge.textColor = ink
+            durationBadge.textAlignment = layout.overlaysPlayback ? .right : .center
             metaLabel.attributedText = Self.metaText(model, font: metaLabel.font, traits: traitCollection,
-                                                    compact: bounds.width < 150)
+                                                    compact: layout.metadataLines > 1, ink: ink)
             publicationMetaLabel.attributedText = Self.metaText(model, font: publicationMetaLabel.font, traits: traitCollection,
-                                                               compact: bounds.width < 150, publicationRow: true)
+                                                               compact: configuredWidth < 150, publicationRow: true)
+            updatePendingCoverFade(layout: layout)
         }
     }
 
+    // Keep the text readable while the image pipeline prepares the blurred
+    // extension off the main thread, including a cached cover on a reused cell.
+    private func updatePendingCoverFade(layout: MediaCardLayout) {
+        guard layout.overlaysPlayback else {
+            pendingCoverFade?.removeFromSuperlayer()
+            pendingCoverFade = nil
+            return
+        }
+        let fade = pendingCoverFade ?? CAGradientLayer()
+        if fade.superlayer == nil { coverImageView.layer.addSublayer(fade) }
+        let color = panelColor
+        fade.colors = [color.withAlphaComponent(0).cgColor, color.withAlphaComponent(0.56).cgColor,
+                       color.withAlphaComponent(0.64).cgColor]
+        fade.locations = [0, 0.46, 1]
+        pendingCoverFade = fade
+    }
+
+    private var panelColor: UIColor {
+        let surface = traitCollection.userInterfaceStyle == .dark ? IbiliTheme.backgroundUIColor : IbiliTheme.surfaceUIColor
+        return surface.resolvedColor(with: traitCollection)
+    }
+
     private func loadImage(_ rawURL: String, targetWidth: CGFloat, quality: Int?) {
-        guard let model else { return }
+        guard let model, targetWidth > 0 else { return }
         let layout = Self.layout(width: targetWidth, model: model)
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        let panel = traitCollection.userInterfaceStyle == .dark ? IbiliTheme.backgroundUIColor : IbiliTheme.surfaceUIColor
-        panel.resolvedColor(with: traitCollection).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-        let configuration = ExtendedCoverBackdrop.Configuration(panelAspectRatio: layout.infoHeight / targetWidth,
-                                                                titleInsetRatio: (layout.titleFrame.minY + 4 - layout.coverHeight) / targetWidth,
-                                                                red: red, green: green, blue: blue)
+        panelColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let configuration = layout.backdropConfiguration(red: red, green: green, blue: blue)
         let targetSize = CGSize(width: targetWidth, height: targetWidth / model.meta.coverAspectRatio)
         let resolved = BiliImageURL.resized(rawURL, pointSize: targetSize, quality: quality)
-        guard let url = URL(string: resolved) else {
+        guard !resolved.isEmpty, let url = URL(string: resolved) else {
             imageTask?.cancel()
+            pendingCoverFade?.isHidden = true
             representedRequest = nil
             representedBackdrop = nil
             coverImageView.image = nil
@@ -324,6 +356,7 @@ final class MediaCardContentView: UIView {
         if representedRequest == request, representedBackdrop == configuration,
            imageTask != nil || backdropImageView.image != nil { return }
         imageTask?.cancel()
+        pendingCoverFade?.isHidden = false
         representedRequest = request
         representedBackdrop = configuration
         backdropImageView.image = nil
@@ -341,6 +374,7 @@ final class MediaCardContentView: UIView {
                 guard !Task.isCancelled, self.representedRequest == request,
                       self.representedBackdrop == configuration else { return }
                 self.backdropImageView.image = backdrop.map { UIImage(cgImage: $0) }
+                self.pendingCoverFade?.isHidden = backdrop != nil
             }
             self.imageTask = nil
         }
@@ -360,7 +394,7 @@ private final class MediaCardDurationLabel: UILabel {
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         let base = super.sizeThatFits(size)
-        return CGSize(width: base.width + 12, height: 22)
+        return CGSize(width: base.width + (textAlignment == .right ? 0 : 12), height: 22)
     }
 
 }

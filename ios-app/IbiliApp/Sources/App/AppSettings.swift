@@ -199,6 +199,7 @@ struct FeedCardMetaConfig: Equatable, Hashable {
     var showAuthor: Bool
     var stat: FeedCardStat
     var statOnPublicationRow = false
+    var playbackOnCover = false
     var coverAspectRatio: CGFloat = 16.0 / 9.0
 
     static let standard = FeedCardMetaConfig(
@@ -405,6 +406,7 @@ final class AppSettings: ObservableObject {
             showPubdate: false,
             showAuthor: homeShowAuthor,
             stat: .none,
+            playbackOnCover: true,
             coverAspectRatio: MediaCardLayout.coverAspectRatio
         )
     }

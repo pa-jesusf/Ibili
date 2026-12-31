@@ -11,13 +11,15 @@ enum ExtendedCoverBackdrop {
 
     struct Configuration: Hashable {
         var panelAspectRatio: CGFloat = 0.75
-        var titleInsetRatio: CGFloat = 6 / 192
+        var transitionRatio: CGFloat = ExtendedCoverBackdrop.transitionAspectRatio
+        // Signed distance from the bottom of the cover to the first line of text.
+        var textInsetRatio: CGFloat = 6 / 192
         var red: CGFloat = 0
         var green: CGFloat = 0
         var blue: CGFloat = 0
 
-        var pixelHeight: Int { min(2048, max(1, Int(ceil(CGFloat(pixelWidth) * (panelAspectRatio + transitionAspectRatio))))) }
-        var cacheKey: String { "\(panelAspectRatio)-\(titleInsetRatio)-\(red)-\(green)-\(blue)" }
+        var pixelHeight: Int { min(2048, max(1, Int(ceil(CGFloat(pixelWidth) * (panelAspectRatio + transitionRatio))))) }
+        var cacheKey: String { "\(panelAspectRatio)-\(transitionRatio)-\(textInsetRatio)-\(red)-\(green)-\(blue)" }
     }
 
     enum SurfaceStyle: Hashable {
@@ -210,7 +212,7 @@ enum ExtendedCoverBackdrop {
     static func render(_ source: CGImage, configuration: Configuration = .init()) -> CGImage? {
         let width = CGFloat(pixelWidth)
         let height = CGFloat(configuration.pixelHeight)
-        let overlap = width * transitionAspectRatio
+        let overlap = width * configuration.transitionRatio
         let panelHeight = height - overlap
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let scale = width / CGFloat(source.width)
@@ -220,10 +222,17 @@ enum ExtendedCoverBackdrop {
         let strip = cover.cropped(to: CGRect(x: 0, y: 0, width: width,
                                              height: max(overlap, cover.extent.height / 4)))
         let extended = strip.clampedToExtent().transformed(by: CGAffineTransform(translationX: 0, y: panelHeight))
-        let readableDistance = overlap + width * configuration.titleInsetRatio
+        let readableDistance = max(1, overlap + width * configuration.textInsetRatio)
 
-        let firstFade = gradient(from: height, to: height - readableDistance, amount: 0.64)
-        let remainingFade = gradient(from: height - readableDistance, to: 0, amount: 0.26)
+        let overlaysText = configuration.textInsetRatio < 0
+        let textEdge = height - readableDistance
+        let tint: CGFloat = overlaysText ? 0.56 : 0.64
+        // Alpha already feathers the overlay above the text. Applying two
+        // ramps over that small distance would make its onset look abrupt.
+        let firstFade = overlaysText
+            ? CIImage(color: CIColor(red: tint, green: tint, blue: tint))
+            : gradient(from: height, to: textEdge, amount: tint)
+        let remainingFade = gradient(from: textEdge, to: 0, amount: 0.90 - tint)
         let tintMask = firstFade.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: remainingFade])
         let background = CIImage(color: CIColor(red: configuration.red, green: configuration.green,
                                                 blue: configuration.blue)).cropped(to: bounds)
@@ -235,9 +244,11 @@ enum ExtendedCoverBackdrop {
 
         let blur = CIFilter.maskedVariableBlur()
         blur.inputImage = faded.cropped(to: bounds).clampedToExtent()
-        // Short panels must keep the same physical ramp. A negative endpoint
-        // is valid; squeezing the ramp into their height blurs the title edge.
-        blur.mask = gradient(from: height, to: height - 112, amount: 1)
+        // Keep the artwork legible behind the stats. Only start softening
+        // there, and let the stronger blur develop below the cover edge.
+        let blurStart = overlaysText ? textEdge : height
+        let blurEnd = overlaysText ? panelHeight - 112 : height - 112
+        blur.mask = gradient(from: blurStart, to: blurEnd, amount: 1)
         blur.radius = 36
         guard let blurred = blur.outputImage else { return nil }
 
@@ -250,7 +261,7 @@ enum ExtendedCoverBackdrop {
         let alpha = CIFilter.blendWithMask()
         alpha.inputImage = diffused
         alpha.backgroundImage = CIImage(color: .clear)
-        alpha.maskImage = gradient(from: height, to: panelHeight, amount: 1)
+        alpha.maskImage = gradient(from: height, to: max(panelHeight, textEdge), amount: 1)
         guard let output = alpha.outputImage else { return nil }
         return context.createCGImage(output, from: bounds, format: .RGBA8,
                                      colorSpace: CGColorSpace(name: CGColorSpace.sRGB), deferred: false)

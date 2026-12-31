@@ -1,7 +1,7 @@
 import CoreGraphics
 
-/// The original cover owns its entire area; the information panel extends
-/// below it. Shared by home, search, live grids and split transitions.
+/// Shared by the collection layout, card views and split transitions.
+/// Moving playback stats onto the cover never changes the cover crop.
 struct MediaCardLayout {
     static let coverAspectRatio: CGFloat = 16 / 9
     /// Median from sampled `/x/v2/feed/index` App recommendation covers.
@@ -23,15 +23,27 @@ struct MediaCardLayout {
     var showsPubdate = false
     var showsStatWithPubdate = false
     var compactMetadataLines = 2
+    var playbackOnCover = false
+
+    // Very narrow multi-column cards still need stacked captions for long
+    // durations and play counts. Keep their existing below-cover layout.
+    var overlaysPlayback: Bool {
+        playbackOnCover && showsCover && (showsMetadata || showsDuration) && width >= 140
+    }
+    private var playbackCenterY: CGFloat { coverHeight - 15 }
+    var metadataLines: Int { !overlaysPlayback && width < 150 ? compactMetadataLines : 1 }
 
     // Without an author row, the overflow menu also occupies the trailing
     // metadata space. Leave room for both a play count and an hour-long duration.
-    var durationUsesSeparateLine: Bool { showsDuration && width < (showsAuthor || !showsOverflowMenu ? 150 : 180) }
+    var durationUsesSeparateLine: Bool {
+        !overlaysPlayback && showsDuration && width < (showsAuthor || !showsOverflowMenu ? 150 : 180)
+    }
     var menuUsesSeparateLine: Bool { showsOverflowMenu && (width < 110 || (showsPubdate || showsStatWithPubdate) && !showsAuthor) }
     private var menuInset: CGFloat { showsOverflowMenu && !menuUsesSeparateLine ? 30 : 0 }
     private var metadataRowHeight: CGFloat {
-        max(showsMetadata ? metadataHeight + 8 : 0,
-            showsDuration && !durationUsesSeparateLine ? 30 : 0)
+        guard !overlaysPlayback else { return 0 }
+        return max(showsMetadata ? metadataHeight + 8 : 0,
+                   showsDuration && !durationUsesSeparateLine ? 30 : 0)
     }
     private var durationRowHeight: CGFloat { durationUsesSeparateLine ? 30 : 0 }
     private var authorRowHeight: CGFloat { showsAuthor ? 24 : 0 }
@@ -41,7 +53,7 @@ struct MediaCardLayout {
     }
     private var summaryRowHeight: CGFloat { showsSummary ? 40 : 0 }
     private var secondaryMetadataRowHeight: CGFloat { showsSecondaryMetadata ? 24 : 0 }
-    private var metadataHeight: CGFloat { width < 150 ? max(16, CGFloat(compactMetadataLines) * 14) : 16 }
+    private var metadataHeight: CGFloat { max(16, CGFloat(metadataLines) * 14) }
 
     // Rounding the height before aspect-fit adds a letterbox seam at the edge.
     var coverHeight: CGFloat { showsCover ? width / coverAspectRatio : 0 }
@@ -54,29 +66,48 @@ struct MediaCardLayout {
     var height: CGFloat { coverHeight + infoHeight }
     var coverFrame: CGRect { CGRect(x: 0, y: 0, width: width, height: coverHeight) }
     var coverTransitionFrame: CGRect {
-        let transitionHeight = showsCover
-            ? width * ExtendedCoverBackdrop.transitionAspectRatio
-            : 0
+        let transitionHeight = overlaysPlayback
+            ? min(44, coverHeight * 0.5)
+            : (showsCover ? width * ExtendedCoverBackdrop.transitionAspectRatio : 0)
         return CGRect(x: 0, y: coverHeight - transitionHeight, width: width, height: transitionHeight)
     }
+
+    func backdropConfiguration(red: CGFloat, green: CGFloat, blue: CGFloat) -> ExtendedCoverBackdrop.Configuration {
+        let firstTextY = overlaysPlayback ? metadataFrame.minY : titleFrame.minY + 4
+        return .init(panelAspectRatio: infoHeight / width,
+                     transitionRatio: coverTransitionFrame.height / width,
+                     textInsetRatio: (firstTextY - coverHeight) / width,
+                     red: red, green: green, blue: blue)
+    }
+
     var backdropFrame: CGRect { CGRect(x: 0, y: coverHeight, width: width, height: infoHeight) }
     var extendedBackdropFrame: CGRect {
         CGRect(x: 0, y: coverTransitionFrame.minY, width: width,
                height: height - coverTransitionFrame.minY)
     }
     var titleFrame: CGRect {
-        CGRect(x: horizontalInset, y: coverHeight + 2,
-               width: max(1, width - horizontalInset * 2 - (showsAuthor || showsDuration || showsMetadata || showsPubdate || showsStatWithPubdate ? 0 : menuInset)), height: 40)
+        let menuSharesTitle = !showsAuthor && metadataRowHeight == 0 && durationRowHeight == 0 && pubdateRowHeight == 0
+        return CGRect(x: horizontalInset, y: coverHeight + 2,
+                      width: max(1, width - horizontalInset * 2 - (menuSharesTitle ? menuInset : 0)), height: 40)
     }
     var authorFrame: CGRect {
         CGRect(x: horizontalInset + 17, y: titleFrame.maxY + summaryRowHeight + secondaryMetadataRowHeight + metadataRowHeight + durationRowHeight + pubdateRowHeight + 8,
                width: max(1, width - horizontalInset * 2 - 17 - menuInset), height: 16)
     }
-    var durationY: CGFloat { titleFrame.maxY + summaryRowHeight + secondaryMetadataRowHeight + 5 + (durationUsesSeparateLine ? metadataRowHeight : 0) }
-    var durationTrailingInset: CGFloat { !showsAuthor && showsOverflowMenu && !menuUsesSeparateLine ? 36 : horizontalInset }
+    var durationY: CGFloat {
+        if overlaysPlayback { return playbackCenterY - 11 }
+        return titleFrame.maxY + summaryRowHeight + secondaryMetadataRowHeight + 5 + (durationUsesSeparateLine ? metadataRowHeight : 0)
+    }
+    var durationTrailingInset: CGFloat {
+        !overlaysPlayback && !showsAuthor && showsOverflowMenu && !menuUsesSeparateLine ? 36 : horizontalInset
+    }
     var durationAvailableWidth: CGFloat { max(1, width - horizontalInset - durationTrailingInset) }
     var metadataFrame: CGRect {
-        CGRect(x: horizontalInset, y: titleFrame.maxY + summaryRowHeight + secondaryMetadataRowHeight + 8,
+        if overlaysPlayback {
+            return CGRect(x: horizontalInset, y: playbackCenterY - metadataHeight / 2,
+                          width: width - horizontalInset * 2, height: metadataHeight)
+        }
+        return CGRect(x: horizontalInset, y: titleFrame.maxY + summaryRowHeight + secondaryMetadataRowHeight + 8,
                width: max(1, width - horizontalInset * 2 - (showsAuthor || showsDuration ? 0 : menuInset)), height: metadataHeight)
     }
     var pubdateFrame: CGRect {

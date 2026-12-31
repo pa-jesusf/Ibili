@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct HomeFeedGridLayoutMetrics: Equatable {
+    static let rowSpacing: CGFloat = 14
     let containerWidth: CGFloat
     let columns: Int
     let meta: FeedCardMetaConfig
@@ -343,7 +344,7 @@ final class HomeFeedCollectionViewController: UIViewController {
             )
             group.interItemSpacing = .fixed(12)
             let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = 14
+            section.interGroupSpacing = HomeFeedGridLayoutMetrics.rowSpacing
             section.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 32, trailing: 12)
             return section
         }
@@ -560,7 +561,7 @@ extension HomeFeedCollectionViewController: SplitFeedTransitionSource {
             itemHeight: metrics.cardHeight,
             horizontalInset: 12,
             interitemSpacing: 12,
-            rowSpacing: 14
+            rowSpacing: HomeFeedGridLayoutMetrics.rowSpacing
         )
         pendingAnchor = (
             id: orderedIDs[anchorIndex],
