@@ -407,6 +407,32 @@ private struct DynamicFeedPage: View {
 
 // MARK: - Card
 
+struct DynamicPostText: View {
+    let text: String
+    let font: Font
+    var lineLimit: Int? = nil
+
+    var body: some View {
+        if !text.isEmpty {
+            Text(text)
+                .font(font)
+                .foregroundStyle(IbiliTheme.textPrimary)
+                .lineLimit(lineLimit)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button {
+                        UIPasteboard.general.string = text
+                    } label: { Label("复制全部", systemImage: "doc.on.doc") }
+                    Button {
+                        SelectableTextPresenter.present(text: text, title: "选择复制动态")
+                    } label: { Label("选择复制", systemImage: "selection.pin.in.out") }
+                }
+        }
+    }
+}
+
 struct DynamicItemCard: View {
     let item: DynamicItemDTO
     let contentWidth: CGFloat
@@ -456,14 +482,7 @@ struct DynamicItemCard: View {
                 splitTransitionSource: .dynamic(item.idStr)
             )
 
-            if !item.text.isEmpty {
-                Text(item.text)
-                    .font(.callout)
-                    .foregroundStyle(IbiliTheme.textPrimary)
-                    .lineLimit(8)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            DynamicPostText(text: item.text, font: .callout, lineLimit: 8)
 
             DynamicBody(
                 item: convertToRef(item),
@@ -988,13 +1007,7 @@ private struct DynamicForwardPanel: View {
             }
             .buttonStyle(.plain)
 
-            if !orig.text.isEmpty {
-                Text(orig.text)
-                    .font(.footnote)
-                    .foregroundStyle(IbiliTheme.textPrimary)
-                    .lineLimit(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            DynamicPostText(text: orig.text, font: .footnote, lineLimit: 4)
             DynamicBody(item: orig, kind: orig.kind,
                         contentWidth: contentWidth,
                         onPlayVideo: onPlayVideo,

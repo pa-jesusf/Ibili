@@ -96,12 +96,7 @@ struct DynamicDetailView: View {
     private func detailHeader(contentWidth: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             header
-            if !item.text.isEmpty {
-                Text(item.text)
-                    .font(.body)
-                    .foregroundStyle(IbiliTheme.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            DynamicPostText(text: item.text, font: .body)
 
             DetailBody(
                 item: refOf(item),
@@ -503,12 +498,7 @@ private struct DetailForwardPanel: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(IbiliTheme.textSecondary)
 
-            if !orig.text.isEmpty {
-                Text(orig.text)
-                    .font(.callout)
-                    .foregroundStyle(IbiliTheme.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            DynamicPostText(text: orig.text, font: .callout)
             DetailBody(item: orig, kind: orig.kind, contentWidth: contentWidth,
                        onPlayVideo: onPlayVideo,
                        onOpenLive: onOpenLive,
