@@ -337,6 +337,25 @@ final class PlayerSessionBehaviorTests: XCTestCase {
         }
     }
 
+    func testPausedUnlockCanRepairFailedSourceAndAcceptLaterNativePlay() {
+        var state = PlayerSessionBehaviorState()
+        state.apply(.interfaceActivated)
+        state.apply(.interfaceDidAppear)
+        state.apply(.playbackIntentChanged(.pause))
+        state.apply(.systemTransitionChanged(true))
+        state.apply(.systemTransitionChanged(false))
+        XCTAssertEqual(state.systemTransitionRecoveryAction(
+            inactiveDuration: 95, engineIsAlive: false, sourceIsOffline: false
+        ), .rebuildSource)
+        XCTAssertEqual(state.desiredPlaybackCommand(rate: 1), .pause)
+        XCTAssertTrue(state.apply(.observedTimeControlStatus(.waitingToPlayAtSpecifiedRate)))
+        XCTAssertTrue(state.apply(.observedTimeControlStatus(.playing)))
+        XCTAssertEqual(state.systemTransitionRecoveryAction(
+            inactiveDuration: 0, engineIsAlive: true, sourceIsOffline: false, presentationNeedsRecovery: true
+        ), .verifyPlaybackProgress)
+        XCTAssertEqual(state.desiredPlaybackCommand(rate: 1), .play(rate: 1))
+    }
+
     func testFailedItemRebuildsAfterBriefBackgroundAndHiddenSessionDoesNot() {
         var state = PlayerSessionBehaviorState()
         state.apply(.interfaceActivated)
