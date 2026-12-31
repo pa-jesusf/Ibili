@@ -29,13 +29,53 @@ enum SponsorServer {
               parts.query == nil, parts.fragment == nil, parts.url != nil else { return nil }
         parts.scheme = "https"
         parts.host = host.lowercased()
+        if let port = parts.port, !(1...65535).contains(port) { return nil }
         if parts.port == 443 { parts.port = nil }
         while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
+        let endpoint = "/api/skipSegments"
+        if parts.percentEncodedPath.hasSuffix(endpoint) { parts.percentEncodedPath.removeLast(endpoint.count) }
         return parts.url?.standardized.absoluteString
     }
 
     static func digest(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct SponsorSource: Codable, Equatable, Identifiable, Sendable {
+    let address: String
+    var enabled: Bool
+    var id: String { address }
+
+    static let builtInAddresses = [SponsorServer.community] + SponsorServer.knownMirrors
+    static let defaultEnabled = [SponsorServer.community] + SponsorServer.defaultMirrors
+    private static let storageKey = "ibili.sponsorBlock.sourceList"
+
+    static func load(from defaults: UserDefaults) -> [Self] {
+        if let data = defaults.data(forKey: storageKey) {
+            // An explicitly empty list must stay empty across launches.
+            return (try? JSONDecoder().decode([Self].self, from: data)) ?? []
+        }
+        // The old mirror list only included enabled entries. Preserve a custom
+        // community URL, and keep the other built-ins available but switched off.
+        let primary = defaults.string(forKey: "ibili.sponsorBlock.server") ?? SponsorServer.community
+        let mirrors = defaults.string(forKey: "ibili.sponsorBlock.sources")?
+            .split(whereSeparator: \.isNewline).map(String.init) ?? SponsorServer.defaultMirrors
+        let enabled = ([primary] + mirrors).compactMap(SponsorServer.normalize)
+        var seen = Set<String>()
+        return (enabled + builtInAddresses).compactMap { address in
+            guard seen.insert(address).inserted else { return nil }
+            return Self(address: address, enabled: enabled.contains(address))
+        }
+    }
+
+    static func save(_ sources: [Self], to defaults: UserDefaults) {
+        guard let data = try? JSONEncoder().encode(sources) else { return }
+        defaults.set(data, forKey: storageKey)
+    }
+
+    static func cacheID(for addresses: [String]) -> String {
+        SponsorServer.digest(addresses.sorted().joined(separator: "\n"))
     }
 }
 
@@ -88,8 +128,7 @@ enum SponsorSkipPolicy: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 struct SponsorConfiguration: Equatable, Sendable {
-    var server = SponsorServer.community
-    var additionalServers = SponsorServer.defaultMirrors
+    var sourceServers = SponsorSource.defaultEnabled
     var enabled = true
     var showsNotification = true
     var policies: [SponsorCategory: SponsorSkipPolicy] = [:]
@@ -97,14 +136,8 @@ struct SponsorConfiguration: Equatable, Sendable {
     func policy(for category: SponsorCategory) -> SponsorSkipPolicy {
         policies[category] ?? category.defaultPolicy
     }
-    func isEnabled(for bvid: String) -> Bool { enabled && !disabledVideos.contains(bvid) }
-
-    var sourceServers: [String] {
-        var seen = Set<String>()
-        return ([server] + additionalServers).compactMap { value in
-            guard let normalized = SponsorServer.normalize(value), seen.insert(normalized).inserted else { return nil }
-            return normalized
-        }
+    func isEnabled(for bvid: String) -> Bool {
+        enabled && !sourceServers.isEmpty && !disabledVideos.contains(bvid)
     }
 }
 
@@ -155,7 +188,7 @@ struct SponsorAnnotations: Decodable, Sendable {
 }
 
 struct SponsorSnapshot: Codable, Equatable, Sendable {
-    var server: String? = nil
+    var sourceID: String? = nil
     let schemaVersion: Int
     let key: SponsorVideoKey
     let fetchedAt: Date

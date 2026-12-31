@@ -33,12 +33,54 @@ final class SponsorBlockTests: XCTestCase {
         XCTAssertTrue(value.isEnabled(for: "BV1fk4y1E7r3"))
     }
 
-    func testConfiguredSourcesAreDeduplicatedAndIncludePrimary() {
-        let value = SponsorConfiguration(server: "https://EXAMPLE.org/", additionalServers: [
-            "https://example.org",
-            "https://bsb.prts.cc",
-        ])
-        XCTAssertEqual(value.sourceServers, ["https://example.org", "https://bsb.prts.cc"])
+    func testSourceMigrationPreservesCustomAndDisabledEntries() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(SponsorSource.load(from: defaults).filter(\.enabled).map(\.address), SponsorSource.defaultEnabled)
+
+        defaults.set("https://EXAMPLE.org/", forKey: "ibili.sponsorBlock.server")
+        defaults.set("https://example.org:443\nhttps://bsb.prts.cc", forKey: "ibili.sponsorBlock.sources")
+        let sources = SponsorSource.load(from: defaults)
+        XCTAssertEqual(sources.filter(\.enabled).map(\.address), ["https://example.org", "https://bsb.prts.cc"])
+        XCTAssertEqual(sources.first { $0.address == SponsorServer.community }?.enabled, false)
+        defaults.set("", forKey: "ibili.sponsorBlock.sources")
+        XCTAssertEqual(SponsorSource.load(from: defaults).filter(\.enabled).map(\.address), ["https://example.org"])
+        let disabled = [SponsorSource(address: "https://other.org", enabled: false)]
+        SponsorSource.save(disabled, to: defaults)
+        XCTAssertEqual(SponsorSource.load(from: defaults), disabled)
+        SponsorSource.save([], to: defaults)
+        XCTAssertTrue(SponsorSource.load(from: defaults).isEmpty)
+    }
+
+    @MainActor
+    func testSourceIdentityIgnoresOrderAndEmptyListHasNoFallback() {
+        let address = "https://example.org/path"
+        let other = "https://bsb.prts.cc"
+        let combined = SponsorBlockRepository.forServers([address, other])
+        XCTAssertTrue(combined === SponsorBlockRepository.forServers([
+            other, "https://EXAMPLE.org:443/path/api/skipSegments/", address
+        ]))
+        XCTAssertNotEqual(combined.sourceID, SponsorBlockRepository.forServer(address).sourceID)
+        XCTAssertFalse(SponsorConfiguration(sourceServers: []).isEnabled(for: key.bvid))
+        XCTAssertFalse(SponsorBlockRepository.forServers([]) === SponsorBlockRepository.forServer(SponsorServer.community))
+        XCTAssertNil(SponsorServer.normalize("https://example.org:99999"))
+    }
+
+    @MainActor
+    func testNoEnabledSourcesDoesNotStartPlaybackQuery() async {
+        let repository = SponsorBlockRepository(directory: FileManager.default.temporaryDirectory) { _, _ in
+            XCTFail("No enabled source")
+            return SponsorAnnotations(segments: [])
+        }
+        let item = AVPlayerItem(url: URL(fileURLWithPath: "/empty.mov"))
+        let player = AVPlayer(playerItem: item)
+        let coordinator = SponsorBlockPlaybackCoordinator(sessionID: UUID(), repository: repository)
+        coordinator.bind(player: player, item: item, key: key, offlineOnly: false, offlineDirectories: [],
+                         configuration: SponsorConfiguration(sourceServers: []), playbackAllowed: true)
+        coordinator.refresh()
+        XCTAssertEqual(coordinator.syncState, .disabled)
+        coordinator.detach()
     }
 
     func testAggregatedAnnotationsMergeDuplicateAndMostlyOverlappingMirrors() {

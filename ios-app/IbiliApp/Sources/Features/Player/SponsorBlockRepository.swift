@@ -11,19 +11,15 @@ actor SponsorBlockRepository {
 
     @MainActor static func forServers(_ servers: [String]) -> SponsorBlockRepository {
         var seen = Set<String>()
-        let normalized = servers.compactMap { value -> String? in
+        let selected = servers.compactMap { value -> String? in
             guard let normalized = SponsorServer.normalize(value), seen.insert(normalized).inserted else { return nil }
             return normalized
         }
-        let selected = normalized.isEmpty ? [SponsorServer.community] : normalized
-        let key = selected.joined(separator: "\n")
+        let key = SponsorSource.cacheID(for: selected)
         if let existing = repositories[key] { return existing }
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let primary = selected[0]
-        let folder = selected.count == 1 && primary == SponsorServer.community
-            ? "Ibili/SponsorSegments"
-            : "Ibili/SponsorServers/\(SponsorServer.digest(key))"
-        let repo = SponsorBlockRepository(directory: caches.appendingPathComponent(folder), server: primary,
+        let folder = selected == [SponsorServer.community] ? "Ibili/SponsorSegments" : "Ibili/SponsorServers/\(key)"
+        let repo = SponsorBlockRepository(directory: caches.appendingPathComponent(folder), sourceID: key,
             fetchLabels: { prefix in
                 await Self.fetchLabels(prefix: prefix, servers: selected)
             },
@@ -132,7 +128,7 @@ actor SponsorBlockRepository {
         return SponsorAnnotations(segments: segments, fullLabel: fullLabel)
     }
 
-    private let server: String
+    nonisolated let sourceID: String
     private let fetchLabels: FetchLabels?
     private var buckets: [String: (labels: [SponsorVideoLabel]?, expires: Date)] = [:]
     private var labelFlight: (id: UUID, prefix: String, task: Task<SponsorLabelBucket, Error>)?
@@ -147,9 +143,10 @@ actor SponsorBlockRepository {
     private var flights: [SponsorVideoKey: (id: UUID, task: Task<SponsorSnapshot, Error>)] = [:]
     private var epoch = 0
 
-    init(directory: URL, server: String = SponsorServer.community, fetchLabels: FetchLabels? = nil,
+    init(directory: URL, sourceID: String = SponsorSource.cacheID(for: SponsorSource.defaultEnabled),
+         fetchLabels: FetchLabels? = nil,
          fetch: @escaping Fetch) {
-        self.server = server
+        self.sourceID = sourceID
         self.fetchLabels = fetchLabels
         store = SponsorCacheStore(directory: directory)
         self.fetch = fetch
@@ -236,7 +233,7 @@ actor SponsorBlockRepository {
         let fetch = self.fetch
         let task = Task {
             let annotations = try await fetch(key, priority)
-            return SponsorSnapshot(server: server, schemaVersion: 2, key: key, fetchedAt: Date(), segments: annotations.segments,
+            return SponsorSnapshot(sourceID: sourceID, schemaVersion: 2, key: key, fetchedAt: Date(), segments: annotations.segments,
                                   fullLabel: annotations.fullLabel)
         }
         flights[key] = (id, task)

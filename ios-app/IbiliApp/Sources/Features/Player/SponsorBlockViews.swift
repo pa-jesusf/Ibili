@@ -2,7 +2,13 @@ import SwiftUI
 
 struct SponsorBlockSettingsView: View {
     @EnvironmentObject private var settings: AppSettings
-    @State private var serverDraft = ""
+    @State private var addingSource = false
+
+    private var missingBuiltIns: [String] {
+        let existing = Set(settings.sponsorSources.map(\.address))
+        return SponsorSource.builtInAddresses.filter { !existing.contains($0) }
+    }
+
     @State private var clearing = false
     @State private var cleared = false
     var body: some View {
@@ -14,41 +20,31 @@ struct SponsorBlockSettingsView: View {
             } footer: {
                 Text("浏览卡片时用 BV 号的哈希前缀查询整片标签。播放或下载视频时使用 BV 号和分 P 标识获取片段。")
             }
-            Section("社区服务地址") {
-                TextField("https://…", text: $serverDraft, axis: .vertical)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                if SponsorServer.normalize(serverDraft) == nil && !serverDraft.isEmpty {
-                    Text("请输入完整的 HTTPS 服务地址，可包含服务路径。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Button("保存地址") {
-                    if let url = SponsorServer.normalize(serverDraft) {
-                        settings.sponsorServer = url
-                        serverDraft = url
+            Section {
+                ForEach($settings.sponsorSources) { $source in
+                    Toggle(isOn: $source.enabled) {
+                        Text(verbatim: String(source.address.dropFirst("https://".count)))
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .disabled(SponsorServer.normalize(serverDraft).map { $0 == settings.sponsorServer } ?? true)
-                Button("恢复默认地址") {
-                    settings.sponsorServer = SponsorServer.community
-                    serverDraft = settings.sponsorServer
+                .onDelete { settings.sponsorSources.remove(atOffsets: $0) }
+                Button { addingSource = true } label: {
+                    Label("添加来源", systemImage: "plus")
                 }
-                .disabled(serverDraft == SponsorServer.community && settings.sponsorServer == SponsorServer.community)
-            }
-            Section {
-                ForEach(SponsorServer.knownMirrors, id: \.self) { server in
-                    Toggle(isOn: Binding(
-                        get: { settings.sponsorSourceServers.contains(server) },
-                        set: { settings.setSponsorSourceEnabled($0, for: server) }
-                    )) {
-                        Text(URL(string: server)?.host ?? server)
+                if !missingBuiltIns.isEmpty {
+                    Button("补回已删除的内置来源") {
+                        settings.sponsorSources += missingBuiltIns.map { SponsorSource(address: $0, enabled: false) }
                     }
                 }
             } header: {
-                Text("聚合来源")
+                Text("来源")
             } footer: {
-                Text("默认同时查询多个社区镜像，并按时间段去重合并。网络不可达的来源会被忽略，不会阻塞视频播放。")
+                if settings.sponsorSourceServers.isEmpty {
+                    Text("当前没有启用的来源，空降助手不会查询标记。")
+                } else {
+                    Text("同时查询已开启的来源，合并重复片段。向左轻扫可删除来源。")
+                }
             }
             Section("片段类型") {
                 ForEach(SponsorCategory.allCases) { category in
@@ -90,15 +86,57 @@ struct SponsorBlockSettingsView: View {
             }
             Section {
                 Link("空降助手社区维护版", destination: URL(string: "https://github.com/yingluom/BilibiliSponsorBlock")!)
-                if settings.sponsorServer == SponsorServer.community {
+                if settings.sponsorSources.contains(where: { $0.address == SponsorServer.community }) {
                     Link("社区标注数据与许可", destination: URL(string: SponsorServer.community + "/license")!)
                 }
             }
         }
-        .onAppear { serverDraft = settings.sponsorServer }
+        .sheet(isPresented: $addingSource) { AddSponsorSourceView() }
         .navigationTitle("空降助手")
         .navigationBarTitleDisplayMode(.inline)
         .tint(IbiliTheme.accent)
+    }
+}
+
+private struct AddSponsorSourceView: View {
+    @EnvironmentObject private var settings: AppSettings
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = ""
+
+    private var address: String? { SponsorServer.normalize(draft) }
+    private var duplicate: Bool { settings.sponsorSources.contains { $0.address == address } }
+
+    var body: some View {
+        SheetScaffold(title: "添加来源", showsDoneButton: false, leadingCancelTitle: "取消") {
+            Form {
+                Section {
+                    TextField("https://example.com", text: $draft, axis: .vertical)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("服务地址")
+                } footer: {
+                    if duplicate {
+                        Text("这个来源已在列表中。")
+                    } else if !draft.isEmpty, address == nil {
+                        Text("请输入完整的 HTTPS 地址，不含账号、密码、查询参数或片段。")
+                    } else {
+                        Text("支持兼容空降助手接口的 HTTPS 服务，可包含路径。添加后将立即启用。")
+                    }
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("添加") {
+                        guard let address, !duplicate else { return }
+                        settings.sponsorSources.append(SponsorSource(address: address, enabled: true))
+                        dismiss()
+                    }
+                    .disabled(address == nil || duplicate)
+                }
+            }
+        }
     }
 }
 

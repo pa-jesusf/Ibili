@@ -282,17 +282,16 @@ final class AppSettings: ObservableObject {
     /// Applies Bilibili's per-video loudness analysis on top of the base
     /// attenuation. The result never exceeds AVPlayer's unity gain.
     @AppStorage("ibili.player.loudnessNormalizationEnabled") var loudnessNormalizationEnabled: Bool = true
-    @AppStorage("ibili.sponsorBlock.server") var sponsorServer = SponsorServer.community
+    @Published var sponsorSources = SponsorSource.load(from: .standard) {
+        didSet { SponsorSource.save(sponsorSources, to: .standard) }
+    }
     @AppStorage("ibili.sponsorBlock.enabled") var sponsorBlockEnabled = true
     @AppStorage("ibili.sponsorBlock.notifications") var sponsorBlockNotifications = true
-    @AppStorage("ibili.sponsorBlock.sources") private var sponsorBlockSourcesRaw = "https://bsb.prts.cc\nhttps://bsb.nekoha149.dpdns.org"
     @AppStorage("ibili.sponsorBlock.policies") private var sponsorBlockPoliciesRaw = "{}"
     @AppStorage("ibili.sponsorBlock.disabledVideos") private var sponsorBlockDisabledVideosRaw = "[]"
 
     var sponsorSourceServers: [String] {
-        sponsorBlockSourcesRaw
-            .split(whereSeparator: \.isNewline)
-            .compactMap { SponsorServer.normalize(String($0)) }
+        sponsorSources.filter(\.enabled).map(\.address)
     }
 
     var sponsorConfiguration: SponsorConfiguration {
@@ -301,16 +300,9 @@ final class AppSettings: ObservableObject {
             SponsorCategory(rawValue: key).map { ($0, value) }
         })
         let disabled = (try? JSONDecoder().decode(Set<String>.self, from: Data(sponsorBlockDisabledVideosRaw.utf8))) ?? []
-        return SponsorConfiguration(server: sponsorServer, additionalServers: sponsorSourceServers,
+        return SponsorConfiguration(sourceServers: sponsorSourceServers,
                                     enabled: sponsorBlockEnabled, showsNotification: sponsorBlockNotifications,
                                     policies: policies, disabledVideos: disabled)
-    }
-
-    func setSponsorSourceEnabled(_ enabled: Bool, for server: String) {
-        guard let normalized = SponsorServer.normalize(server) else { return }
-        var sources = sponsorSourceServers.filter { $0 != normalized }
-        if enabled { sources.append(normalized) }
-        sponsorBlockSourcesRaw = sources.joined(separator: "\n")
     }
 
     func setSponsorPolicy(_ value: SponsorSkipPolicy, for category: SponsorCategory) {

@@ -508,23 +508,21 @@ final class OfflineDownloadService: ObservableObject {
     }
 
     private func pinSponsorAnnotations(for metadata: OfflineDownloadMetadata, directory: URL) {
-        if AppSettings.shared.sponsorBlockEnabled {
-            let key = SponsorVideoKey(bvid: metadata.bvid, cid: metadata.cid)
-            let configuration = AppSettings.shared.sponsorConfiguration
-            let sourceServers = configuration.sourceServers
-            let repository = SponsorBlockRepository.forServers(sourceServers)
-            // Community annotations are optional; their service must not
-            // hold up completion or turn a successful download into failure.
-            Task {
-                guard key.isValid else { return }
-                if let cached = await repository.cached(key), cached.isFresh(at: Date()) {
-                    guard AppSettings.shared.sponsorConfiguration.sourceServers == sourceServers else { return }
-                    await repository.pin(cached, to: directory)
-                } else if let snapshot = try? await repository.refresh(key) {
-                    guard AppSettings.shared.sponsorConfiguration.sourceServers == sourceServers else { return }
-                    await repository.pin(snapshot, to: directory)
-                }
-            }
+        let key = SponsorVideoKey(bvid: metadata.bvid, cid: metadata.cid)
+        let configuration = AppSettings.shared.sponsorConfiguration
+        guard key.isValid, configuration.isEnabled(for: key.bvid) else { return }
+        let repository = SponsorBlockRepository.forServers(configuration.sourceServers)
+        // Optional annotations must never hold up the video download.
+        Task {
+            let snapshot: SponsorSnapshot
+            if let cached = await repository.cached(key), cached.isFresh(at: Date()) {
+                snapshot = cached
+            } else if let refreshed = try? await repository.refresh(key) {
+                snapshot = refreshed
+            } else { return }
+            let current = AppSettings.shared.sponsorConfiguration
+            guard current.isEnabled(for: key.bvid), current.sourceServers == configuration.sourceServers else { return }
+            await repository.pin(snapshot, to: directory)
         }
     }
 

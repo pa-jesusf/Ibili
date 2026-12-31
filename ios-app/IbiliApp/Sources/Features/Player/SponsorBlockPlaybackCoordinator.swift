@@ -179,6 +179,7 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
         let syncID = syncGeneration
         let expected = generation
         guard let key, let player, let item else { return }
+        guard !configuration.sourceServers.isEmpty else { syncState = .disabled; return }
         let canSynchronize = configuration.isEnabled(for: key.bvid)
         if canSynchronize { installJumpObserver() }
         syncState = canSynchronize ? .loading : .disabled
@@ -188,7 +189,7 @@ final class SponsorBlockPlaybackCoordinator: ObservableObject {
             var cached = await repository.cached(key)
             for directory in offlineDirectories {
                 if let pinned = await repository.cached(key, offlineDirectory: directory),
-                   offlineOnly || sourceServers.contains(pinned.server ?? SponsorServer.community),
+                   offlineOnly || pinned.sourceID == repository.sourceID,
                    cached == nil || pinned.fetchedAt > cached!.fetchedAt { cached = pinned }
             }
             guard let self, self.matches(expected, player: player, item: item), self.syncGeneration == syncID, !Task.isCancelled else { return }
