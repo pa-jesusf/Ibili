@@ -450,7 +450,7 @@ struct PlayerView: View {
     private var playbackSurface: some View {
         ZStack {
             Color.black
-            if let p = vm.player, !vm.isPreparingInitialItem {
+            if let p = vm.player, vm.canMountPlayer {
                 PlayerContainer(
                     player: p,
                     pictureInPicture: vm.pictureInPicture,
@@ -477,6 +477,7 @@ struct PlayerView: View {
                     shouldResumePlaybackAfterNativeFullscreenExit: { vm.shouldResumePlaybackAfterNativeFullscreenExit },
                     onFirstFrame: { vm.firstFrameReady($0) },
                     onCreated: { vc in
+                        guard vc.player === vm.player, vc.player != nil else { return }
                         playerVCRef.vc = vc
                         vm.frameDisplayState.attach(vc)
                     },

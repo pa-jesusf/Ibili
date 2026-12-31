@@ -586,6 +586,29 @@ final class PlayerLifecycleTests: XCTestCase {
         XCTAssertNil(box.backgroundStartedAt)
     }
 
+    func testFrameRecoveryOnlyReattachesVisibleUnboundController() {
+        let state = PlayerFrameDisplayState()
+        let controller = AVPlayerViewController()
+        let player = AVPlayer()
+        state.attach(controller)
+        state.reconnectIfNeeded(player)
+        XCTAssertNil(controller.player)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        XCTAssertTrue(state.needsFrame(for: player))
+        state.reconnectIfNeeded(player)
+        XCTAssertTrue(controller.player === player)
+        XCTAssertEqual(player.rate, 0)
+
+        let other = AVPlayer()
+        controller.player = other
+        state.reconnectIfNeeded(player)
+        XCTAssertTrue(controller.player === other)
+    }
+
     func testLockAndUnlockDoNotDetachPausedPlayer() {
         let viewModel = PlayerViewModel()
         viewModel.handle(.playbackIntentChanged(.pause))

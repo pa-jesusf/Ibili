@@ -78,10 +78,27 @@ final class PlayerFrameDisplayState: ObservableObject {
     @Published private(set) var retainedFrame: UIImage?
     @Published private(set) var hasRenderedFrame = false
     weak var playerViewController: AVPlayerViewController?
+    private var visibleController: AVPlayerViewController? {
+        guard let controller = playerViewController, controller.viewIfLoaded?.window != nil else { return nil }
+        return controller
+    }
+
+    func isDisplaying(_ player: AVPlayer) -> Bool {
+        guard let controller = visibleController else { return false }
+        return controller.player === player && controller.isReadyForDisplay
+    }
+
     func needsFrame(for player: AVPlayer) -> Bool {
-        guard let viewController = playerViewController, viewController.player === player,
-              viewController.viewIfLoaded?.window != nil else { return false }
-        return !viewController.isReadyForDisplay
+        guard let controller = visibleController, controller.player == nil || controller.player === player else {
+            return false
+        }
+        return !isDisplaying(player)
+    }
+
+    func reconnectIfNeeded(_ player: AVPlayer) {
+        guard needsFrame(for: player), let controller = visibleController else { return }
+        controller.player = nil
+        controller.player = player
     }
 
     func attach(_ viewController: AVPlayerViewController) {

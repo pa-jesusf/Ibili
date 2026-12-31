@@ -133,6 +133,17 @@ final class PlayerSessionBehaviorTests: XCTestCase {
         )
     }
 
+    func testOfflinePlaybackChecksVideoAfterUnlockButIgnoresNetworkChanges() {
+        var state = PlayerSessionBehaviorState()
+        state.apply(.interfaceActivated)
+        XCTAssertEqual(state.systemTransitionRecoveryAction(
+            inactiveDuration: 0, engineIsAlive: true, sourceIsOffline: true, networkPathChanged: true
+        ), .none)
+        XCTAssertEqual(state.systemTransitionRecoveryAction(
+            inactiveDuration: 95, engineIsAlive: true, sourceIsOffline: true
+        ), .verifyPlaybackProgress)
+    }
+
     func testPlayingSourceProbesAfterShortRecoveryWindow() {
         var state = PlayerSessionBehaviorState()
         state.apply(.interfaceActivated)

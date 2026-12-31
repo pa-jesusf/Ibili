@@ -184,8 +184,8 @@ struct PlayerSessionBehaviorState: Equatable {
         if presentationNeedsRecovery, !pictureInPictureIsActive {
             return .verifyPlaybackProgress
         }
-        if intent == .play, !sourceIsOffline,
-           networkPathChanged || inactiveDuration >= Self.playingRecoveryProbeDelay {
+        if intent == .play,
+           (networkPathChanged && !sourceIsOffline) || inactiveDuration >= Self.playingRecoveryProbeDelay {
             return .verifyPlaybackProgress
         }
         return .none
