@@ -200,6 +200,7 @@ struct DeepLinkPlayerHost: View {
         NavigationStack(path: navigation.controlledNavigationPath) {
             Color.clear
                 .background(IbiliTheme.background)
+                .navigationHistoryTitle("关闭")
             .navigationDestination(for: DeepLinkRouter.SessionRoute.self) { route in
                 destinationView(for: route)
                     .id(route.navigationContentIdentity)
@@ -453,6 +454,7 @@ struct DeepLinkSplitHost: View {
     var body: some View {
         NavigationStack(path: navigation.controlledNavigationPath) {
             splitEmptyState
+                .navigationHistoryTitle("选择内容")
             .navigationDestination(for: DeepLinkRouter.SessionRoute.self) { route in
                 DeepLinkRouteContent.destinationView(
                     for: route,

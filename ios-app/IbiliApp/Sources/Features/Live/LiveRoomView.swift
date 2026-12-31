@@ -374,6 +374,7 @@ struct LiveRoomView: View {
             .background(IbiliTheme.background)
         }
         .background(IbiliTheme.background.ignoresSafeArea())
+        .navigationHistoryTitle(resolvedTitle, fallback: "直播间")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

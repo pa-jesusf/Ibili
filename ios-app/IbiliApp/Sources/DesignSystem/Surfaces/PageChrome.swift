@@ -1,4 +1,67 @@
 import SwiftUI
+import UIKit
+
+extension View {
+    /// Populate the native long-press menu without occupying the toolbar.
+    func navigationHistoryTitle(_ value: String, fallback: String = "返回") -> some View {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return background {
+            NavigationHistoryTitleBridge(name: trimmed.isEmpty ? fallback : trimmed)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct NavigationHistoryTitleBridge: UIViewControllerRepresentable {
+    let name: String
+
+    func makeUIViewController(context: Context) -> NavigationHistoryTitleController {
+        NavigationHistoryTitleController()
+    }
+
+    func updateUIViewController(_ controller: NavigationHistoryTitleController, context: Context) {
+        controller.historyTitle = name
+    }
+}
+
+final class NavigationHistoryTitleController: UIViewController {
+    var historyTitle = "" {
+        didSet { if historyTitle != oldValue { applyTitle() } }
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        applyTitle()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        applyTitle()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        applyTitle()
+    }
+
+    private func applyTitle() {
+        // A covered video can finish loading its metadata after the next
+        // push. Only update the navigation item that owns this view.
+        guard !historyTitle.isEmpty else { return }
+        var owner = parent
+        while let current = owner {
+            if current.parent is UINavigationController {
+                let item = current.navigationItem
+                if item.backButtonDisplayMode != .minimal { item.backButtonDisplayMode = .minimal }
+                if item.backButtonTitle != historyTitle { item.backButtonTitle = historyTitle }
+                return
+            }
+            owner = current.parent
+        }
+    }
+}
 
 /// Keep the full fade anchored to the top edge, independent of toolbar height.
 /// The overlay never reserves space in the scrollable content.
@@ -240,7 +303,6 @@ private struct PageChromeNavigationBarModifier: ViewModifier {
             content.toolbar(.hidden, for: .navigationBar)
         } else {
             content
-                .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(.hidden, for: .navigationBar)
         }
@@ -260,7 +322,6 @@ private struct FeedChromeNavigationModifier<Tab: Hashable & Identifiable>: ViewM
 
     func body(content: Content) -> some View {
         content
-            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {

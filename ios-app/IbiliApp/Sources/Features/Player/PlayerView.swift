@@ -626,6 +626,7 @@ struct PlayerView: View {
                 .ignoresSafeArea(.container, edges: playerPageIgnoredSafeAreaEdges)
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .navigationHistoryTitle((vm.currentFeedItem ?? item).title, fallback: "视频详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(
             hidesPhoneLandscapeNavigationBar ? Visibility.hidden : Visibility.visible,

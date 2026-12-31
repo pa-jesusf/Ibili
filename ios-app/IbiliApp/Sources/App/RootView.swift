@@ -91,6 +91,15 @@ private enum MainTab: Hashable, CustomStringConvertible {
     case profile
     case search
 
+    var title: String {
+        switch self {
+        case .home: return "首页"
+        case .dynamic: return "动态"
+        case .profile: return "我的"
+        case .search: return "搜索"
+        }
+    }
+
     var description: String {
         switch self {
         case .home:
@@ -768,6 +777,7 @@ private struct MainTabView: View {
             activateForRestoration: { selectedTab = tab }
         ) {
             content()
+                .navigationHistoryTitle(tab.title)
         }
     }
 

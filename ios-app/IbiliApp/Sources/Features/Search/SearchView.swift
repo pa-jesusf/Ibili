@@ -17,7 +17,7 @@ struct SearchView: View {
         }
         .background(IbiliTheme.background)
         .modifier(SearchBarVisibility(showsResults: vm.hasActiveSubmittedQuery))
-        .navigationTitle("")
+        .navigationHistoryTitle(vm.hasActiveSubmittedQuery ? "搜索 · \(vm.submittedQuery)" : "搜索", fallback: "搜索")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationTracePage("SearchRoot", metadata: [

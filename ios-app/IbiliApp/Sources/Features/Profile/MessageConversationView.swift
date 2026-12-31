@@ -40,7 +40,7 @@ struct MessageConversationView: View {
         }
         .background(IbiliTheme.background.ignoresSafeArea())
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-        .navigationTitle("")
+        .navigationHistoryTitle(session.name, fallback: "私信")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)

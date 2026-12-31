@@ -1,8 +1,31 @@
+import UIKit
 import XCTest
 @testable import Ibili
 
 @MainActor
 final class DeepLinkNavigationTests: XCTestCase {
+    func testHistoryTitleBelongsToItsOwnPageEvenWhenCovered() {
+        let root = UIViewController()
+        let navigation = UINavigationController(rootViewController: root)
+        let container = UIViewController()
+        root.addChild(container)
+        container.didMove(toParent: root)
+        let history = NavigationHistoryTitleController()
+        history.historyTitle = "视频详情"
+        container.addChild(history)
+        history.didMove(toParent: container)
+        XCTAssertEqual(root.navigationItem.backButtonTitle, "视频详情")
+        XCTAssertEqual(root.navigationItem.backButtonDisplayMode, .minimal)
+        XCTAssertNil(root.navigationItem.title)
+
+        let next = UIViewController()
+        navigation.pushViewController(next, animated: false)
+        history.historyTitle = "刚加载完成的视频标题"
+        XCTAssertEqual(root.navigationItem.backButtonTitle, history.historyTitle)
+        XCTAssertNil(next.navigationItem.backButtonTitle)
+        XCTAssertNil(root.navigationItem.title)
+    }
+
     func testFeedItemRoundTripPreservesExplicitZeroResumeAndDimension() throws {
         let item = FeedItemDTO(
             aid: 7,
