@@ -6,24 +6,34 @@ import SwiftUI
 /// shared view model.
 struct SearchLandingView: View {
     @ObservedObject var history: SearchHistoryStore
+    let scrollToTopSignal: Int
     let onSubmit: (String, SearchCategory?) -> Void
+    @Namespace private var topAnchor
     @State private var isClearHistoryConfirmationPresented = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ScaledMetric(relativeTo: .body) private var categoryWidth: CGFloat = 136
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                if !history.entries.isEmpty {
-                    historySection
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    if !history.entries.isEmpty {
+                        historySection
+                    }
+                    categoriesSection
                 }
-                categoriesSection
+                .frame(maxWidth: 920, alignment: .leading)
+                .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 18)
+                .padding(.top, 16)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity)
+                .id(topAnchor)
             }
-            .frame(maxWidth: 920, alignment: .leading)
-            .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 18)
-            .padding(.top, 16)
-            .padding(.bottom, 32)
-            .frame(maxWidth: .infinity)
+            .onChange(of: scrollToTopSignal) { _ in
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    proxy.scrollTo(topAnchor, anchor: .top)
+                }
+            }
         }
         .scrollDismissesKeyboard(.interactively)
         .overlay(alignment: .top) {

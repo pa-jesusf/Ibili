@@ -4,6 +4,7 @@ import SwiftUI
 struct SearchTypeBar: ToolbarContent {
     @ObservedObject var vm: SearchViewModel
     let availableWidth: CGFloat
+    let onReselect: () -> Void
     let onShowFilters: () -> Void
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -44,8 +45,11 @@ struct SearchTypeBar: ToolbarContent {
                     isSelected: type == vm.selectedType,
                     minimumSize: CGSize(width: categoryWidth, height: 44)
                 ) {
-                    guard vm.selectedType != type else { return }
-                    vm.selectedType = type
+                    if type == vm.selectedType {
+                        onReselect()
+                    } else {
+                        vm.selectedType = type
+                    }
                 }
                 .id(type)
             }

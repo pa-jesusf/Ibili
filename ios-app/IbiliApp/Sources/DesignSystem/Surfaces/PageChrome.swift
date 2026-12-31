@@ -346,7 +346,6 @@ struct FeedChromeToolbarContent<Tab: Hashable & Identifiable>: ToolbarContent {
                     title: tabTitle(tab),
                     isSelected: tab == selection
                 ) {
-                    guard tab != selection else { return }
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                         selection = tab
                     }

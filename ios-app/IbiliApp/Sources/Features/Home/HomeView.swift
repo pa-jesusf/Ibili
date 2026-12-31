@@ -24,7 +24,7 @@ struct HomeView: View {
                 title: "主页",
                 tabs: Array(HomeFeedSection.allCases),
                 tabTitle: { $0.title },
-                selection: $section,
+                selection: $section.onReselect(tabReselect.triggerHome),
                 scrollState: collectionChromeState
             ) {
                 HomeFeedPage(
@@ -40,7 +40,7 @@ struct HomeView: View {
                 title: "主页",
                 tabs: Array(HomeFeedSection.allCases),
                 tabTitle: { $0.title },
-                selection: $section,
+                selection: $section.onReselect(tabReselect.triggerHome),
                 scrollState: liveChromeState
             ) {
                 HomeLiveFeedPage(

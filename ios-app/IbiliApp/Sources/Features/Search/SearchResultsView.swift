@@ -8,6 +8,7 @@ struct SearchResultsView: View {
     @EnvironmentObject private var router: DeepLinkRouter
     @Environment(\.horizontalSizeClass) private var hSizeClass
     var isPushed = false
+    var tabReselectSignal = 0
     @State private var contentWidth: CGFloat = 375
     private var toolbarWidth: CGFloat {
         // Leave room for the back button, filter, and iPad's inline search field.
@@ -47,8 +48,14 @@ struct SearchResultsView: View {
             FeedCollectionNavigationBackground(scrollState: scrollState)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
+        .onChange(of: tabReselectSignal) { _ in scrollToTopSignal &+= 1 }
         .toolbar {
-            SearchTypeBar(vm: vm, availableWidth: toolbarWidth, onShowFilters: { isShowingFilters = true })
+            SearchTypeBar(
+                vm: vm,
+                availableWidth: toolbarWidth,
+                onReselect: { scrollToTopSignal &+= 1 },
+                onShowFilters: { isShowingFilters = true }
+            )
         }
         .sheet(isPresented: $isShowingFilters) {
             SearchFiltersSheet(vm: vm)

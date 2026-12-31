@@ -21,6 +21,7 @@ xcrun swiftc -swift-version 5 -enable-testing -emit-library -emit-module -module
     "$SOURCES/Features/Auth/LoginDTOs.swift" "$SOURCES/Features/Player/BiliHTTP.swift" \
     "$SOURCES/Features/Home/PlayUrlPrefetcher.swift" \
     "$SOURCES/DesignSystem/ImageDiskCache.swift" "$SOURCES/DesignSystem/Lists/CollectionItemState.swift" \
+    "$SOURCES/DesignSystem/Lists/TabReselectCoordinator.swift" \
     "$SOURCES/DesignSystem/ExtendedCoverBackdrop.swift" "$SOURCES/DesignSystem/Components/MediaCardLayout.swift" \
     "$SOURCES/DesignSystem/Lists/FeedStableIdentity.swift" "$SOURCES/DesignSystem/Lists/StablePagedStore.swift" \
     "$SOURCES/Features/VideoDetail/VideoDetailViewModel.swift" \

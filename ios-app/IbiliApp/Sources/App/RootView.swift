@@ -709,7 +709,7 @@ private struct MainTabView: View {
 
     var body: some View {
         if #available(iOS 18.0, *) {
-            TabView(selection: $selectedTab) {
+            TabView(selection: $selectedTab.onReselect(scrollSelectedTabToTop)) {
                 Tab("首页", systemImage: "house.fill", value: MainTab.home) {
                     rootContentStack(name: "root-home", tab: .home, path: $homeRootContentPath) {
                         HomeView(section: $homeSection)
@@ -734,7 +734,7 @@ private struct MainTabView: View {
             .toolbarBackground(.hidden, for: .tabBar)
             .environmentObject(tabReselect)
         } else {
-            TabView(selection: $selectedTab) {
+            TabView(selection: $selectedTab.onReselect(scrollSelectedTabToTop)) {
                 rootContentStack(name: "root-home", tab: .home, path: $homeRootContentPath) {
                     HomeView(section: $homeSection)
                 }
@@ -760,7 +760,6 @@ private struct MainTabView: View {
             .tint(IbiliTheme.accent)
             .toolbarBackground(.hidden, for: .tabBar)
             .environmentObject(tabReselect)
-            .background(tabReselectObserver(order: [.home, .dynamic, .search, .profile]))
         }
     }
 
@@ -786,47 +785,22 @@ private struct MainTabView: View {
                        activateForRestoration: { selectedTab = .search })
     }
 
-    private func tabReselectObserver(order: [MainTab]) -> some View {
-        TabBarReselectObserver(
-            selectedTab: selectedTab,
-            orderedTabs: order,
-            onSelect: { tab in
-                guard selectedTab != tab else { return }
-                NavigationTrace.withUserAction("tab.select", metadata: [
-                    "from": "\(selectedTab)",
-                    "to": "\(tab)",
-                ]) {
-                    NavigationTrace.log("根 tab 选择同步", metadata: [
-                        "from": "\(selectedTab)",
-                        "to": "\(tab)",
-                    ], includeStack: true)
-                    selectedTab = tab
-                }
-            },
-            onReselect: { tab in
-                NavigationTrace.withUserAction("tab.reselect", metadata: [
-                    "tab": "\(tab)",
-                ]) {
-                    NavigationTrace.log("根 tab 重复点击", metadata: [
-                        "tab": "\(tab)",
-                    ], includeStack: true)
-                    switch tab {
-                    case .home:
-                        tabReselect.triggerHome()
-                    case .dynamic:
-                        tabReselect.triggerDynamic()
-                    case .search:
-                        tabReselect.triggerSearch()
-                    case .profile:
-                        tabReselect.triggerProfile()
-                    }
-                }
-            }
-        )
-        .frame(width: 0, height: 0)
-        .allowsHitTesting(false)
+    private func scrollSelectedTabToTop() {
+        // Leave popping a detail to NavigationStack without moving the feed underneath.
+        switch selectedTab {
+        case .home where homeRootContentPath.isEmpty:
+            tabReselect.triggerHome()
+        case .dynamic where dynamicRootContentPath.isEmpty:
+            tabReselect.triggerDynamic()
+        case .search where searchRootContentPath.isEmpty:
+            tabReselect.triggerSearch()
+        case .profile where profileRootContentPath.isEmpty:
+            tabReselect.triggerProfile()
+        default:
+            return
+        }
+        NavigationTrace.log("根 tab 重复点击回顶", metadata: ["tab": selectedTab.description])
     }
-
 }
 
 private struct SearchTabStack: View {

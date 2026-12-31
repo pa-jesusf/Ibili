@@ -266,7 +266,7 @@ struct DynamicFeedView: View {
             title: "动态",
             tabs: Array(DynamicFeedScope.allCases),
             tabTitle: { $0.title },
-            selection: $scope,
+            selection: $scope.onReselect(tabReselect.triggerDynamic),
             scrollState: collectionChromeState
         ) {
             DynamicFeedPage(

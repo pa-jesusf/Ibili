@@ -3,6 +3,7 @@ import UIKit
 
 /// The tab's navigation stack owns the native search field and its presentation.
 struct SearchView: View {
+    @EnvironmentObject private var tabReselect: TabReselectSignals
     @ObservedObject var vm: SearchViewModel
     @ObservedObject var history: SearchHistoryStore
     let onSubmit: (String, SearchCategory?) -> Void
@@ -10,9 +11,9 @@ struct SearchView: View {
     var body: some View {
         Group {
             if vm.hasActiveSubmittedQuery {
-                SearchResultsView(vm: vm)
+                SearchResultsView(vm: vm, tabReselectSignal: tabReselect.search)
             } else {
-                SearchLandingView(history: history, onSubmit: onSubmit)
+                SearchLandingView(history: history, scrollToTopSignal: tabReselect.search, onSubmit: onSubmit)
             }
         }
         .background(IbiliTheme.background)

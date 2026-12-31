@@ -1,7 +1,43 @@
+import SwiftUI
 import XCTest
 @testable import Ibili
 
 final class SharedInfrastructureTests: XCTestCase {
+    @MainActor
+    func testReselectOnlyScrollsTheActiveTabAndNeverRewritesSelection() async {
+        enum Tab { case home, dynamic }
+        var current = Tab.home
+        var writes = 0
+        let selection = Binding(get: { current }, set: {
+            current = $0
+            writes += 1
+        })
+        let signals = TabReselectSignals()
+        let tabBar = selection.onReselect {
+            switch current {
+            case .home: signals.triggerHome()
+            case .dynamic: signals.triggerDynamic()
+            }
+        }
+
+        tabBar.wrappedValue = .dynamic
+        XCTAssertEqual(current, .dynamic)
+        XCTAssertEqual(signals.dynamic, 0)
+        tabBar.wrappedValue = .dynamic
+        tabBar.wrappedValue = .dynamic
+        XCTAssertEqual(signals.dynamic, 2)
+        XCTAssertEqual(signals.home, 0)
+        XCTAssertEqual(writes, 1)
+
+        // Programmatic restoration uses the original binding.
+        selection.wrappedValue = .home
+        selection.wrappedValue = .home
+        XCTAssertEqual(signals.home, 0)
+        tabBar.wrappedValue = .home
+        XCTAssertEqual(signals.home, 1)
+        XCTAssertEqual(signals.dynamic, 2)
+    }
+
     func testDanmakuMergeKeepsFirstOccurrenceAndSeparatesTimestampsAndFields() {
         func item(_ time: Float, _ text: String, hash: String = "u", echo: Bool = false) -> DanmakuItemDTO {
             DanmakuItemDTO(timeSec: time, mode: 1, color: 0, fontSize: 25,
